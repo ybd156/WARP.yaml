@@ -28,10 +28,13 @@
 #      该文件含明文密码，已在 .gitignore 里，切勿提交。
 # =============================================================================
 
-name = "warp-yaml"
+name = "yellow-credit-60e7"
 main = "_worker.js"
-compatibility_date = "2024-11-06"
-workers_dev = true
+# 与 Cloudflare 控制台里该 Worker 的远程配置保持一致，避免每次部署互相覆盖：
+#   compatibility_date "2026-12-19"、workers_dev 关闭（只走自定义域）、preview_urls 关闭
+compatibility_date = "2026-12-19"
+workers_dev = false
+preview_urls = false
 keep_vars = true
 
 # 注册链路只用 fetch 直连注册入口，无需任何额外的兼容性开关
@@ -50,4 +53,11 @@ compatibility_flags = []
 # ---------------------------------------------------------------------------
 [[kv_namespaces]]
 binding = "KV"
-id = "15f3c0419430447fa2d409526552c50a"    # warp-yaml-KV（作者账号的命名空间，一键部署时会被自动改写）
+id = "6a7006a1038d49fea07a0359335e6bf9"    # 本 fork 部署账号自己的 KV 命名空间（上游原值是作者账号的 15f3c04...，在本账号不存在）
+
+# ---------------------------------------------------------------------------
+# 定时触发器（Cron Trigger）：每分钟扫一遍附加订阅，把已过期的独立 WARP 设备注销掉，
+# 这样到期后已导入客户端的节点也会失效（对应 _worker.js 的 scheduled()）。
+# ---------------------------------------------------------------------------
+[triggers]
+crons = ["* * * * *"]

@@ -113,6 +113,7 @@
     function initLogin() {
         var form = document.getElementById("login-form");
         var input = document.getElementById("password");
+        var userInput = document.getElementById("username");
         var shell = document.getElementById("password-shell");
         var toggle = document.getElementById("toggle-password");
         var errBox = document.getElementById("login-error");
@@ -169,6 +170,7 @@
             ev.preventDefault();
             if (loading) return;
 
+            var username = userInput ? userInput.value.trim() : "";
             var password = input.value;
             if (!password) {
                 showError("请输入管理员密码");
@@ -183,7 +185,7 @@
                 method: "POST",
                 credentials: "same-origin",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ password: password })
+                body: JSON.stringify({ username: username, password: password })
             })
                 .then(function (res) {
                     return res.json().catch(function () {
@@ -198,7 +200,7 @@
                         return;
                     }
                     if (r.status === 401) {
-                        showError("密码错误");
+                        showError("账号或密码不正确");
                     } else if (r.status === 429) {
                         showError((r.body && r.body.error) || "尝试次数过多，请 10 分钟后再试");
                     } else {
@@ -1466,7 +1468,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
         </a>
 
         <div class="auth-top-actions">
-            <a class="top-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
+            <a class="top-link" href="https://github.com/ybd156/WARP.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
                 <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
                 <span>项目源码</span>
                 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
@@ -1587,6 +1589,12 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
                 <p class="auth-lede">输入管理员密码，进入订阅控制台。</p>
 
                 <form id="login-form" novalidate>
+                    <label class="field-label" for="username">管理员账号</label>
+                    <div class="input-shell">
+                        <input id="username" name="username" type="text" autocomplete="username"
+                               placeholder="请输入管理员账号" aria-describedby="login-error">
+                    </div>
+
                     <label class="field-label" for="password">管理员密码</label>
                     <div class="input-shell" id="password-shell">
                         <svg class="icon field-icon" aria-hidden="true"><use href="#i-lock"></use></svg>
@@ -1617,7 +1625,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
                     <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
                     仅限管理员访问
                 </span>
-                <a class="foot-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer">
+                <a class="foot-link" href="https://github.com/ybd156/WARP.yaml" target="_blank" rel="noopener noreferrer">
                     <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
                     <span>项目源码</span>
                 </a>

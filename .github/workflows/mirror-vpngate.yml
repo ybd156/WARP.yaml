@@ -1,0 +1,57 @@
+name: Mirror VPN Gate list
+
+on:
+  schedule:
+    # 每 15 分钟从 vpngate.net 抓一次公共 API 列表，提交到 vpngate-data 分支供 Worker 拉取
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mirror-vpngate.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-vpngate
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch VPN Gate CSV from GitHub runner
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ok=0
+          for url in "https://www.vpngate.net/api/iphone/" "http://www.vpngate.net/api/iphone/"; do
+            if curl -fsSL --retry 2 --retry-delay 3 --max-time 90 -A "Warp.yaml" "$url" -o out/vpngate.csv; then
+              if grep -q 'OpenVPN_ConfigData_Base64' out/vpngate.csv && [ "$(wc -c < out/vpngate.csv)" -gt 100000 ]; then ok=1; break; fi
+            fi
+          done
+          if [ "$ok" != "1" ]; then echo "抓取 vpngate.net 失败"; exit 1; fi
+          echo "size=$(wc -c < out/vpngate.csv) lines=$(wc -l < out/vpngate.csv)"
+
+      - name: Publish to vpngate-data branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          if ! git clone --depth 1 --branch vpngate-data "$REMOTE" data; then
+            mkdir -p data
+            git -C data init -b vpngate-data
+            git -C data remote add origin "$REMOTE"
+          fi
+          cp out/vpngate.csv data/vpngate.csv
+          git -C data config user.name "github-actions[bot]"
+          git -C data config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C data add vpngate.csv
+          if git -C data diff --cached --quiet; then
+            echo "列表无变化，跳过提交"
+            exit 0
+          fi
+          git -C data commit -m "data: update vpngate list $(date -u +%Y-%m-%dT%H:%MZ)"
+          git -C data push origin HEAD:vpngate-data

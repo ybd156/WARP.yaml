@@ -43,7 +43,7 @@
 /* ------------------------------ 1. 常量 ------------------------------ */
 
 const DEFAULT_RAW_BASE =
-    "https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin";
+    "https://raw.githubusercontent.com/ybd156/WARP.yaml/refs/heads/main/admin";
 
 // 注册入口：路径前缀与 api.cloudflareclient.com 上的版本路径一一对应。
 // 每次注册 API 调用都会先随机打乱这些入口的顺序（见 regProxyOrder），
@@ -84,7 +84,7 @@ const KV_SUB_TOKEN = "auth:subToken";
 // 上游成功后立刻用最新版（≤24 个）原样覆写，不设过期；上游失败保持原样。
 // v2：KV 键沿用 v2；节点展示名升级为「<国旗> <中文国名>-<住宅/机房>-<n>」（国旗与国名间有一个空格，如 🇯🇵 日本-住宅-1），
 // 旧 key（VPNGate-CC-n 命名）不再读取；v2 库存里的旧名（JP住宅-1）读入时自动迁移成新展示名
-const KV_VPNGATE = "vpngate:pool:v2";
+const KV_VPNGATE = "vpngate:pool:v3";
 
 const COOKIE_NAME = "warp_auth";
 const COOKIE_MAX_AGE = 2592000;          // 30 天
@@ -1046,12 +1046,16 @@ async function handleReg(env, request) {
 
     let wgDev = null;
     let masqueDev = null;
+    let revokedWg = true;
+    let revokedMasque = true;
 
     const runWg = async () => {
         try {
             const dev = await dedupe("wg", async () => {
+                const prev = await kvReadJsonDirect(env, KV_WG).catch(() => null);
                 const d = await registerWireguard(stats);
                 await kvPutJson(env, KV_WG, d);
+                revokedWg = await revokeReplacedDevice(env, prev, d, "wg");
                 return d;
             });
             wgDev = dev;
@@ -1063,8 +1067,10 @@ async function handleReg(env, request) {
     const runMasque = async () => {
         try {
             const dev = await dedupe("masque", async () => {
+                const prev = await kvReadJsonDirect(env, KV_MASQUE).catch(() => null);
                 const d = await registerMasque(stats);
                 await kvPutJson(env, KV_MASQUE, d);
+                revokedMasque = await revokeReplacedDevice(env, prev, d, "masque");
                 return d;
             });
             masqueDev = dev;
@@ -1105,6 +1111,7 @@ async function handleReg(env, request) {
         masque: masqueSummary(masqueDev || (wantMasque ? await kvJson(env, KV_MASQUE) : null)),
         tried: stats.tries,
         elapsed,
+        revoked: { wg: revokedWg, masque: revokedMasque },
     };
     if (errors.length) {
         body.partial = true;
@@ -1313,7 +1320,7 @@ const IPS_JSON_TIMEOUT_MS = 3000;
 const IPS_JSON_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 // mihomo 订阅模板：直接编辑下方 YAML 即可
-//（__PROXIES__ / __NODE_NAMES__ / __VPNGATE_PROXIES__ / __LANDING_PROXIES__
+//（__PROXIES__ / __NODE_NAMES__ / __VPNGATE_PROXIES__ / __LANDING_PROXIES__ / __LANDING_AUTO_GROUP__
 //  由 renderMihomoConfig 按行替换，注释行不参与替换）。
 const MIHOMO_TEMPLATE = `
 # ============================================================================
@@ -1330,23 +1337,24 @@ const MIHOMO_TEMPLATE = `
 #   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
 #   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
-#   分组为「🚀 节点选择」（select）、「⚡ 自动选择」（url-test）、「🏠 落地选择」（select），定义见下方 proxy-groups。
+#   分组为「🚀 节点选择」（select，普通流量 WARP 直出）、「⚡ 自动选择」（url-test）、「🏠 落地家宽」（select，落地敏感流量）、「🏠 落地自动」（url-test，仅当有落地节点时渲染），定义见下方 proxy-groups。
 #   组名以 emoji 开头便于在客户端里一眼区分用途（组名含 emoji 与空格，YAML 里一律双引号）。
 #   节点名含连字符与下划线（如 MASQUE_H2-1），流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
 #
-# 占位符（只有这四个，名字固定，请勿新增第五个；按行替换，注释行不参与替换）：
+# 占位符（只有这五个，名字固定，请勿新增第六个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
 #                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
 #   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（🚀 节点选择 / ⚡ 自动选择 各出现一次）。
 #                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
 #   __VPNGATE_PROXIES__  位于 proxies: 之下（__PROXIES__ 行之后），独占一行（保留 2 空格缩进）。
 #                   生成时被替换为 VPN Gate OpenVPN 落地节点列表项；无可用节点时整行删除。
-#   __LANDING_PROXIES__  位于「🏠 落地选择」分组的 proxies: 行（独占该行的值位置）。
-#                   生成时被替换为 ["🚀 节点选择"] 或 ["🚀 节点选择", "🇦🇺 澳大利亚-住宅-1", "🇯🇵 日本-住宅-1", ...]。
-#                   首项固定为「🚀 节点选择」= 不套落地（沿用 🚀 节点选择 的结果）。
-#                   其余成员先排序再添加：国家代码 ASCII 升序 → 住宅优先于机房 → 序号数值升序
-#                   （故 🇯🇵 日本-住宅-2 排在 🇯🇵 日本-住宅-10 前、🇯🇵 日本-住宅-* 全部排在 🇯🇵 日本-机房-* 前）。
-#                   排序只作用于本分组，proxies: 里的落地节点定义顺序（库存 + 上游合并顺序）不变。
+#   __LANDING_PROXIES__  位于「🏠 落地家宽」分组的 proxies: 行（独占该行的值位置）。
+#                   生成时被替换为 ["🚀 节点选择"]（无落地节点，回退 WARP 直连）
+#                   或 ["🏠 落地自动", "🚀 节点选择", "JP住宅-1", ...]。
+#                   有落地节点时首项固定为「🏠 落地自动」（落地敏感流量默认自动选最快住宅落地）；
+#                   次项固定为「🚀 节点选择」（手动回退 WARP 直连）；其后是全部落地节点。
+#   __LANDING_AUTO_GROUP__  独占一行（位于「🏠 落地家宽」分组之后），生成时替换为「🏠 落地自动」分组
+#                   （type: url-test，成员只含落地节点）；无落地节点时整行删除。
 #
 # 校验（生成后必做，替换后的成品文件）：
 #   mihomo -t -f ./warp.yaml
@@ -1406,7 +1414,8 @@ dns:
   ipv6: false
   # 只监听本机；需要给局域网其它设备提供 DNS（如路由器场景）时再改为 0.0.0.0:1053
   # （TUN 场景由 dns-hijack 在进程内处理，不依赖该端口对外可达）
-  listen: 127.0.0.1:1053
+  # 防 DNS 泄露：Windows TUN 下把物理网卡 DNS 设为 127.0.0.1，mihomo 必须在 53 端口接住
+  listen: 127.0.0.1:53
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   # 这些域名不能走 fake-ip：局域网、NTP、STUN、腾讯登录态校验
@@ -1414,6 +1423,8 @@ dns:
     - "+.lan"
     - "+.local"
     - "+.localhost"
+    - "+.home.arpa"
+    - "+.internal"
     - "localhost.ptlogin2.qq.com"
     - "+.ntp.org"
     - "time.*.com"
@@ -1424,8 +1435,8 @@ dns:
     - 119.29.29.29
   # 业务 DNS：国内 DoH，无代理时也能直连解析
   nameserver:
-    - https://dns.alidns.com/dns-query
-    - https://doh.pub/dns-query
+    - "https://cloudflare-dns.com/dns-query#🚀 节点选择"
+    - "https://dns.google/dns-query#🚀 节点选择"
   # 解析代理节点域名时用国内 DNS，避免节点域名走代理造成死锁
   proxy-server-nameserver:
     - 223.5.5.5
@@ -1436,8 +1447,8 @@ dns:
       - https://dns.alidns.com/dns-query
       - https://doh.pub/dns-query
     "geosite:geolocation-!cn":
-      - https://cloudflare-dns.com/dns-query
-      - https://dns.google/dns-query
+      - "https://cloudflare-dns.com/dns-query#🚀 节点选择"
+      - "https://dns.google/dns-query#🚀 节点选择"
 
 # ---------------------------------------------------------------------------
 # 4. TUN（默认关闭；客户端需要全局接管流量时改为 true）
@@ -1486,7 +1497,10 @@ proxies:
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
 #    🚀 节点选择（手选）→ ⚡ 自动选择（测速）；两者均引用全部 WARP 节点，节点名自带协议 / 序号，便于手选与排障
-#    🏠 落地选择（默认首项「🚀 节点选择」= 不套落地）→ 🚀 节点选择（沿用其结果）/ 某个落地节点（链式出口）
+#    🚀 节点选择 / ⚡ 自动选择 = 普通境外流量直出（不套落地，出口是 WARP 节点）
+#    🏠 落地家宽（默认首项「🏠 落地自动」= 自动挑最快住宅落地）→ 落地敏感流量（AI / 流媒体 / 支付金融 / TikTok 等需要干净住宅 IP 的服务）
+#    🏠 落地自动（url-test，仅当有落地节点时渲染；成员只含落地节点，不含 🚀 节点选择）→ 当前延迟最低的落地节点
+#    __LANDING_AUTO_GROUP__ 行 = 「🏠 落地自动」分组（无落地节点时整行删除）
 #    组名以 emoji 开头便于一眼区分用途；组名含 emoji 与空格，必须双引号（JSON.stringify 风格）。
 # ---------------------------------------------------------------------------
 proxy-groups:
@@ -1501,13 +1515,15 @@ proxy-groups:
     interval: 150
     tolerance: 50
     proxies: [__NODE_NAMES__]
-  # 住宅落地出口：默认首项（0 号）固定「🚀 节点选择」= 不追加落地（沿用 🚀 节点选择 的结果，保持原行为）；
-  # 其余成员按「国家代码升序 → 住宅优先于机房 → 序号数值升序」排序后再添加（避免多国节点交错）；
-  # 选中任一落地节点即链式：🚀 节点选择（WARP 载体，见节点块的 dialer-proxy）→ VPN Gate OpenVPN 出口
+  # 落地家宽：落地敏感流量（AI / 流媒体 / 支付金融 / TikTok 等需要干净住宅 IP 的服务）专用。
+  # 默认首项「🏠 落地自动」= 自动挑延迟最低的住宅落地；选「🚀 节点选择」= 回退 WARP 直连（不套落地）；
+  # 其余落地节点先按「国家代码升序 → 住宅优先于机房 → 序号数值升序」排序再添加；
+  # 选中任一具体落地节点即固定走该节点（链式：🚀 节点选择（WARP 载体，见节点块的 dialer-proxy）→ VPN Gate OpenVPN 出口）
   # 注意：mihomo 的 openvpn 出站只支持 TCP，VPN Gate 侧也只发 IPv4（节点块里 udp: true 仅为内核 outbound 宣告）
-  - name: "🏠 落地选择"
+  - name: "🏠 落地家宽"
     type: select
     proxies: __LANDING_PROXIES__
+  __LANDING_AUTO_GROUP__
 
 # ---------------------------------------------------------------------------
 # 8. rule-providers（规则集在线拉取 + 本地缓存，无需内置大文件）
@@ -1516,10 +1532,10 @@ proxy-groups:
 #    整体替换为
 #      https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/
 #    即从 jsDelivr 换回 GitHub 直连（两条链路均已实测可用）。
-#    关于 proxy: DIRECT —— 规则集默认走「规则匹配」下载，会命中 MATCH 落到「🏠 落地选择」；
+#    关于 proxy: DIRECT —— 规则集默认走「规则匹配」下载，会命中 MATCH 落到「🚀 节点选择」；
 #    节点全不可用时规则集永远拉不下来（ruleCount 恒为 0），分流形同失效。
 #    jsDelivr 国内可直连，故显式 proxy: DIRECT：没有可用节点也能拉到规则集。
-#    若把 URL 换成 raw.githubusercontent 且本机直连不通，再把 proxy: DIRECT 改为 proxy: 🏠 落地选择。
+#    若把 URL 换成 raw.githubusercontent 且本机直连不通，再把 proxy: DIRECT 改为 proxy: 🚀 节点选择。
 # ---------------------------------------------------------------------------
 rule-providers:
   # 内网 / RFC1918 网段（CIDR 列表，避免局域网流量被 MATCH 丢进代理）
@@ -1572,28 +1588,160 @@ rule-providers:
     path: ./ruleset/proxy-domain.yaml
     url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/geolocation-!cn.yaml"
 
+  # —— 落地敏感规则集（命中后走「🏠 落地家宽」，默认 🏠 落地自动；需要干净 / 住宅 IP 的服务）——
+  # AI 服务（ChatGPT / OpenAI / Claude / Gemini / Copilot / Perplexity 等）
+  landing-ai:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-ai.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.yaml"
+  # Netflix（流媒体解锁对 IP 敏感）
+  landing-netflix:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-netflix.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/netflix.yaml"
+  # Disney+
+  landing-disney:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-disney.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/disney.yaml"
+  # HBO Max
+  landing-hbo:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-hbo.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/hbo.yaml"
+  # Prime Video
+  landing-primevideo:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-primevideo.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/primevideo.yaml"
+  # Spotify
+  landing-spotify:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-spotify.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/spotify.yaml"
+  # TikTok（账号风控对 IP 极敏感）
+  landing-tiktok:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-tiktok.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/tiktok.yaml"
+  # PayPal（支付风控对 IP 敏感）
+  landing-paypal:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-paypal.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/paypal.yaml"
+  # 金融 / 支付（Stripe 等，风控对 IP 敏感）
+  landing-finance:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/landing-finance.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-finance.yaml"
+
 # ---------------------------------------------------------------------------
 # 9. rules（自上而下首次命中即生效，顺序不可变）
 #    RULE-SET 里的 name 必须与上方 rule-providers 的 key 逐字一致；
 #    target 必须是已存在的分组名，或内置策略 DIRECT / REJECT。
 # ---------------------------------------------------------------------------
 rules:
+  # —— 内联直连：本机 / 局域网 / 私有网段（不依赖规则集下载，规则集拉取失败也生效）——
+  - DOMAIN,localhost,DIRECT
+  - DOMAIN-SUFFIX,localhost,DIRECT
+  - DOMAIN-SUFFIX,local,DIRECT
+  - DOMAIN-SUFFIX,lan,DIRECT
+  - DOMAIN-SUFFIX,home.arpa,DIRECT
+  - DOMAIN-SUFFIX,internal,DIRECT
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+  - IP-CIDR,255.255.255.255/32,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  # —— 网络探测 / 时间同步直连（避免走代理拖慢或误判断网）——
+  - DOMAIN,connectivitycheck.gstatic.com,DIRECT
+  - DOMAIN,www.msftconnecttest.com,DIRECT
+  - DOMAIN,www.msftncsi.com,DIRECT
+  - DOMAIN,captive.apple.com,DIRECT
+  - DOMAIN,time.windows.com,DIRECT
+  - DOMAIN,time.apple.com,DIRECT
+  - DOMAIN,ntp.aliyun.com,DIRECT
+  - DOMAIN,ntp.tencent.com,DIRECT
   # 内网 / RFC1918 网段直连，必须在最前
   - RULE-SET,lan-ip,DIRECT,no-resolve
   # 局域网 / 私有域名直连
   - RULE-SET,private,DIRECT
+  # geodata 兜底：规则集拉取失败时仍按 geosite:private 直连
+  - GEOSITE,private,DIRECT
   # 广告拦截
   - RULE-SET,ads,REJECT
   # 国内域名直连
   - RULE-SET,cn-domain,DIRECT
+  # geodata 兜底：规则集拉取失败时仍按 geosite:cn 直连
+  - GEOSITE,cn,DIRECT
   # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
   - RULE-SET,cn-ip,DIRECT,no-resolve
-  # 境外域名走代理（先经「🏠 落地选择」：默认首项 🚀 节点选择 = 不套落地）
-  - RULE-SET,proxy-domain,🏠 落地选择
+  # geodata 兜底：国内 IP 段直连（no-resolve，不触发额外 DNS 解析）
+  - GEOIP,CN,DIRECT,no-resolve
+  __CUSTOM_RULES__
+  # —— 落地敏感（需要干净 / 住宅 IP）：走「🏠 落地家宽」（默认 🏠 落地自动）——
+  # AI 服务（ChatGPT / Claude / Gemini / Copilot 等）
+  - RULE-SET,landing-ai,🏠 落地家宽
+  # 流媒体解锁（Netflix / Disney+ / HBO / Prime Video / Spotify）
+  - RULE-SET,landing-netflix,🏠 落地家宽
+  - RULE-SET,landing-disney,🏠 落地家宽
+  - RULE-SET,landing-hbo,🏠 落地家宽
+  - RULE-SET,landing-primevideo,🏠 落地家宽
+  - RULE-SET,landing-spotify,🏠 落地家宽
+  # TikTok（账号风控对 IP 极敏感）
+  - RULE-SET,landing-tiktok,🏠 落地家宽
+  # 支付 / 金融（PayPal、Stripe 等，风控对 IP 敏感）
+  - RULE-SET,landing-paypal,🏠 落地家宽
+  - RULE-SET,landing-finance,🏠 落地家宽
+  # 其余境外域名走 WARP 节点直出（不套落地）
+  - RULE-SET,proxy-domain,🚀 节点选择
   # geodata 兜底：国内 IP 仍直连
   - GEOIP,CN,DIRECT
-  # 其余全部走代理（经「🏠 落地选择」出网）
-  - MATCH,🏠 落地选择
+  # 其余全部走 WARP 节点直出
+  - MATCH,🚀 节点选择
 
 `;
 
@@ -2358,11 +2506,11 @@ function awgObfsOption(dev, endpoint) {
  * @param {string} [name] 节点名；省略时用纯协议标签 AmneziaWG
  * @returns {string} YAML 列表项文本（首字符为 "\n"）
  */
-function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
+function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG, ipv6Tunnel = false) {
     assertWgPrivateKey(dev.privateKey);
     const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
     const target = parseEndpoint(endpoint, fallback.port, fallback);
-    const v6 = CFG.enableIpv6 && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
+    const v6 = (ipv6Tunnel || CFG.enableIpv6) && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
     const allowed = v6 ? "['0.0.0.0/0', '::/0']" : "['0.0.0.0/0']";
     // reserved 是每个设备各自的 3 字节（来自注册响应 client_id），旧记录兜底 0, 0, 0
     const reserved = wgReserved(dev).join(", ");
@@ -2397,12 +2545,12 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
  * @param {"quic"|"h2"} network 传输网络
  * @returns {string} YAML 列表项文本（首字符为 "\n"）
  */
-function masqueNode(dev, endpoint, name, network) {
+function masqueNode(dev, endpoint, name, network, ipv6Tunnel = false) {
     if (!dev || !dev.publicKey) throw new Error("MASQUE 设备缺少边缘公钥，无法 pinning");
     const protocol = network === "h2" ? PROTOCOL_H2 : PROTOCOL_H3;
     const fallback = defaultEndpoint(protocol, dev);
     const target = parseEndpoint(endpoint, fallback.port, fallback);
-    const v6 = CFG.enableIpv6 && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
+    const v6 = (ipv6Tunnel || CFG.enableIpv6) && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
     return `
   - name: ${JSON.stringify(String(name))}
     type: masque
@@ -2431,8 +2579,8 @@ function masqueNode(dev, endpoint, name, network) {
  * @param {string} [name] 节点名，省略时用 MASQUE_H3
  * @returns {string} YAML 列表项文本
  */
-function GetMASQUEH3(dev, endpoint, name = PROTOCOL_H3) {
-    return masqueNode(dev, endpoint, name, "quic");
+function GetMASQUEH3(dev, endpoint, name = PROTOCOL_H3, ipv6Tunnel = false) {
+    return masqueNode(dev, endpoint, name, "quic", ipv6Tunnel);
 }
 
 /**
@@ -2442,8 +2590,8 @@ function GetMASQUEH3(dev, endpoint, name = PROTOCOL_H3) {
  * @param {string} [name] 节点名，省略时用 MASQUE_H2
  * @returns {string} YAML 列表项文本
  */
-function GetMASQUEH2(dev, endpoint, name = PROTOCOL_H2) {
-    return masqueNode(dev, endpoint, name, "h2");
+function GetMASQUEH2(dev, endpoint, name = PROTOCOL_H2, ipv6Tunnel = false) {
+    return masqueNode(dev, endpoint, name, "h2", ipv6Tunnel);
 }
 
 /**
@@ -2455,10 +2603,10 @@ function GetMASQUEH2(dev, endpoint, name = PROTOCOL_H2) {
  * @param {string} name 节点名
  * @returns {string} YAML 列表项文本
  */
-function renderProxy(protocol, wg, masque, endpoint, name) {
-    if (protocol === PROTOCOL_AWG) return GetAmneziaWG(wg, endpoint, name);
-    if (protocol === PROTOCOL_H2) return GetMASQUEH2(masque, endpoint, name);
-    return GetMASQUEH3(masque, endpoint, name);
+function renderProxy(protocol, wg, masque, endpoint, name, ipv6Tunnel = false) {
+    if (protocol === PROTOCOL_AWG) return GetAmneziaWG(wg, endpoint, name, ipv6Tunnel);
+    if (protocol === PROTOCOL_H2) return GetMASQUEH2(masque, endpoint, name, ipv6Tunnel);
+    return GetMASQUEH3(masque, endpoint, name, ipv6Tunnel);
 }
 
 /**
@@ -2479,22 +2627,120 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  * @returns {{proxies: string, nodeNames: string[]}}
  *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
  */
-function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, ipv6Tunnel = false, exclude = []) {
     const used = new Set();
     const nodeNames = [];
     const blocks = [];
 
-    for (const protocol of PROTOCOL_ORDER) {
+    for (const protocol of activeProtocolOrder(exclude)) {
         // 每协议独立展开（序号各自从 1 起）；IPv6 来源时同协议 IPv4 在前、IPv6 补充节点在后，序号连续
         expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
             const baseName = `${protocol}-${index + 1}`;
             const name = uniqueNodeName(used, baseName);
             nodeNames.push(name);
-            blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
+            blocks.push(renderProxy(protocol, wg, masque, endpoint, name, ipv6Tunnel));
         });
     }
     return { proxies: blocks.join(""), nodeNames };
 }
+
+/* ==== IPV6_TOGGLE_HELPERS_START ==== */
+/* ---------------------------------------------------------------------------
+ * 7.y 隧道内 IPv6 开关（面板「隧道 IPv6」维护；KV: setting:ipv6:v1）
+ *
+ * 关闭（默认）：订阅里所有节点只带 IPv4 地址，mihomo 全局 ipv6 / dns.ipv6 为 false。
+ * 打开：节点追加 ipv6: <addressV6>/128（AmneziaWG / MASQUE）并放开 ::/0，
+ *       mihomo 全局 ipv6 / dns.ipv6 改为 true。Shadowrocket 链接格式没有 IPv6 字段，不受影响。
+ * 任何读取失败都按关闭处理，订阅照常生成。
+ * ------------------------------------------------------------------------- */
+const KV_IPV6_TUNNEL = "setting:ipv6:v1";
+
+/** 归一化开关值：只认 KV 里的 { enabled: true }（兼容 true / 1 / "true" / "1"）。 */
+function normalizeTunnelIpv6(raw) {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const v = raw.enabled;
+        if (typeof v === "boolean") return v;
+        if (typeof v === "number") return v === 1;
+        if (typeof v === "string") return v.toLowerCase() === "true" || v === "1";
+    }
+    return false;
+}
+
+/** 读取 KV 里的隧道内 IPv6 开关；缺省 / 失败 / 数据损坏一律 false。 */
+async function loadTunnelIpv6(env) {
+    try {
+        if (!env || !env.KV) return false;
+        return normalizeTunnelIpv6(await kvJson(env, KV_IPV6_TUNNEL));
+    } catch {
+        return false;
+    }
+}
+
+/** 写入 KV 里的隧道内 IPv6 开关；成功返回 true。 */
+async function saveTunnelIpv6(env, enabled) {
+    if (!env || !env.KV) return false;
+    return await kvPutJson(env, KV_IPV6_TUNNEL, { enabled: enabled === true, at: Date.now() });
+}
+/* ==== IPV6_TOGGLE_HELPERS_END ==== */
+
+/* ==== NODE_OPTIONS_HELPERS_START ==== */
+/* ---------------------------------------------------------------------------
+ * 7.z 节点下发过滤 + 订阅自动更新间隔（面板「节点下发」维护；KV: setting:nodes:v1）
+ *
+ * exclude 列出「不下发」的节点类型：AmneziaWG / MASQUE_H2 / MASQUE_H3 / VPNGate。
+ * 缺省（无记录 / 读取失败）一律不下发过滤 = 全部下发；三类 WARP 全勾掉时回退为全部下发，
+ * 避免订阅里一个节点都没有。
+ * 订阅链接自带 &interval=24（小时），/sub 按它回 profile-update-interval（1–168，非法回退 24）。
+ * ------------------------------------------------------------------------- */
+const KV_NODE_OPTIONS = "setting:nodes:v1";
+const NODE_CATEGORIES = [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3, "VPNGate"];
+const SUB_INTERVAL_DEFAULT_HOURS = 24;
+const SUB_INTERVAL_MIN_HOURS = 1;
+const SUB_INTERVAL_MAX_HOURS = 168;
+
+/** 归一化节点下发过滤：只保留已知类型，按固定顺序去重。 */
+function normalizeNodeOptions(raw) {
+    const src = raw && Array.isArray(raw.exclude) ? raw.exclude : [];
+    return { exclude: NODE_CATEGORIES.filter((name) => src.includes(name)) };
+}
+
+/** 读取 KV 里的节点下发过滤；缺省 / 失败 / 数据损坏一律「全部下发」。 */
+async function loadNodeOptions(env) {
+    try {
+        if (!env || !env.KV) return normalizeNodeOptions(null);
+        return normalizeNodeOptions(await kvJson(env, KV_NODE_OPTIONS));
+    } catch {
+        return normalizeNodeOptions(null);
+    }
+}
+
+/** 写入节点下发过滤；返回是否写成功。 */
+async function saveNodeOptions(env, raw) {
+    try {
+        if (!env || !env.KV) return false;
+        return await kvPutJson(env, KV_NODE_OPTIONS, normalizeNodeOptions(raw));
+    } catch {
+        return false;
+    }
+}
+
+/** 过滤后要生成的协议列表；全被勾掉时回退为全部下发。 */
+function activeProtocolOrder(exclude) {
+    const list = Array.isArray(exclude) ? exclude : [];
+    const kept = PROTOCOL_ORDER.filter((p) => !list.includes(p));
+    return kept.length ? kept : PROTOCOL_ORDER.slice();
+}
+
+/** /sub?interval=<小时>：自动更新间隔（1–168，缺省 / 非法回退 24）。 */
+function parseSubInterval(url) {
+    let raw = null;
+    try { raw = url && url.searchParams ? url.searchParams.get("interval") : null; } catch { raw = null; }
+    if (raw === null || raw === "" || !/^\d+$/.test(raw)) return SUB_INTERVAL_DEFAULT_HOURS;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return SUB_INTERVAL_DEFAULT_HOURS;
+    return Math.min(SUB_INTERVAL_MAX_HOURS, Math.max(SUB_INTERVAL_MIN_HOURS, Math.trunc(n)));
+}
+/* ==== NODE_OPTIONS_HELPERS_END ==== */
 
 /**
  * 把节点名列表渲染成流式列表里的带引号节点名（`"A", "B"`）。
@@ -2521,7 +2767,7 @@ function vpnGateCountryCodeFromFlag(name) {
     if (a < 0x1F1E6 || a > 0x1F1FF || b < 0x1F1E6 || b > 0x1F1FF) return "";
     return String.fromCharCode(65 + (a - 0x1F1E6), 65 + (b - 0x1F1E6));
 }
-/** 落地节点类别在「🏠 落地选择」成员列表里的排序优先级：住宅在前（0），机房在后（1）。 */
+/** 落地节点类别在「🏠 落地家宽」成员列表里的排序优先级：住宅在前（0），机房在后（1）。 */
 const VPNGATE_SORT_RANK_HOME = 0;
 const VPNGATE_SORT_RANK_IDC = 1;
 
@@ -2563,7 +2809,7 @@ function vpnGateSortKey(name) {
 }
 
 /**
- * 「🏠 落地选择」成员列表的排序比较器（内部函数，不导出；纯函数、确定性、严格全序，绝不返回 NaN）。
+ * 「🏠 落地家宽」成员列表的排序比较器（内部函数，不导出；纯函数、确定性、严格全序，绝不返回 NaN）。
  *
  * 排序键优先级：
  *   1. 国家代码（由国旗 emoji 反解出的 ISO 代码）按 ASCII 升序（`AU` < `JP` < `KR` → 同国节点连成一段）；
@@ -2592,55 +2838,184 @@ function compareVpnGateNames(a, b) {
     return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
+/** 「🏠 落地自动」分组名（url-test，自动挑当前延迟最低的落地节点）。 */
+const LANDING_AUTO_GROUP_NAME = "🏠 落地自动";
+/** 「🏠 落地家宽」分组名（select，落地敏感流量专用；默认首项 🏠 落地自动）。 */
+const LANDING_HOME_GROUP_NAME = "🏠 落地家宽";
+
 /**
- * 把「🏠 落地选择」分组的成员列表渲染成流式列表（`["🚀 节点选择"]` 或
- * `["🚀 节点选择", "🇦🇺 澳大利亚-住宅-1", "🇯🇵 日本-住宅-1", ...]`）。
- * 首项固定为「🚀 节点选择」= 不套落地（沿用 🚀 节点选择 的结果，行为等价于「不套落地」）；
- * 其余成员先排序再添加（见 compareVpnGateNames：国家代码升序 → 住宅优先于机房 → 序号数值升序），
- * 避免多国节点交错、序号跳跃；空名（null / undefined / ""）照旧跳过；不修改传入数组。
- * 所有项（含首项）统一 JSON.stringify：组名含 emoji 与空格，带双引号才能被 YAML 正确解析。
- * @param {string[]} vpnGateNames 落地节点名列表（按 proxies 里的定义顺序传入，此处排序只影响本分组）
- * @returns {string} 带方括号的流式列表文本；非数组/空数组时返回 `["🚀 节点选择"]`
+ * 过滤出有效的落地节点名（去掉 null / undefined / 空串）。
+ * @param {string[]} vpnGateNames 落地节点名列表
+ * @returns {string[]} 非空节点名列表；非数组按空列表处理
+ */
+function 有效落地节点名(vpnGateNames) {
+    return (Array.isArray(vpnGateNames) ? vpnGateNames : [])
+        .map((name) => (name === null || name === undefined ? "" : String(name)))
+        .filter(Boolean);
+}
+
+/**
+ * 把「🏠 落地家宽」分组（落地敏感流量专用）的成员列表渲染成流式列表。
+ * 无落地节点时返回 ["🚀 节点选择"]：敏感流量回退 WARP 直连（不套落地）。
+ * 有落地节点时：首项固定为「🏠 落地自动」（url-test，自动挑延迟最低的住宅落地），
+ * 第二项固定为「🚀 节点选择」（手动回退 WARP 直连），其后是全部落地节点（可手动固定某个出口）。
+ * 所有项统一 JSON.stringify：组名含 emoji 与空格，带双引号才能被 YAML 正确解析。
+ * @param {string[]} vpnGateNames 落地节点名列表
+ * @returns {string} 带方括号的流式列表文本
  */
 function renderLandingProxies(vpnGateNames) {
-    const names = Array.isArray(vpnGateNames) ? vpnGateNames : [];
-    // 复制（map 产生新数组）后再 filter + sort：绝不原地修改调用方传入的数组
-    const sorted = names
-        .map(normalizeVpnGateName)
-        .filter((text) => text !== "")
-        .sort(compareVpnGateNames);
-    const items = [JSON.stringify("🚀 节点选择")];
-    for (const text of sorted) {
-        items.push(JSON.stringify(text));
-    }
+    const names = 有效落地节点名(vpnGateNames).sort(compareVpnGateNames);
+    const items = [];
+    if (names.length) items.push(JSON.stringify(LANDING_AUTO_GROUP_NAME));
+    items.push(JSON.stringify("🚀 节点选择"));
+    for (const name of names) items.push(JSON.stringify(name));
     return `[${items.join(", ")}]`;
 }
 
 /**
+ * 渲染「🏠 落地自动」分组（type: url-test，仅在有落地节点时输出，无落地节点返回空串）。
+ * 成员只含落地节点、不含「🚀 节点选择」：WARP 直连测速通常更快，混进去会让自动组永远不选落地出口。
+ * 每 300 秒在落地节点之间测速一次，自动切到延迟最低的节点；全部落地节点不可用时不会自动回退到直连，
+ * 需要在「🏠 落地家宽」里改选「🚀 节点选择」。
+ * @param {string[]} vpnGateNames 落地节点名列表
+ * @returns {string} 两空格缩进的 YAML 分组文本；无落地节点时为空串
+ */
+function renderLandingAutoGroup(vpnGateNames) {
+    const names = 有效落地节点名(vpnGateNames);
+    if (!names.length) return "";
+    const list = names.map((name) => JSON.stringify(name)).join(", ");
+    return [
+        "  # 自动选优落地：只在落地节点之间测速，自动切到延迟最低的那个（链式：🚀 节点选择（WARP 载体）→ VPN Gate OpenVPN 出口）",
+        `  - name: ${JSON.stringify(LANDING_AUTO_GROUP_NAME)}`,
+        "    type: url-test",
+        '    url: "https://www.gstatic.com/generate_204"',
+        "    interval: 300",
+        "    tolerance: 50",
+        `    proxies: [${list}]`,
+    ].join("\n");
+}
+
+/* ==== CUSTOM_RULES_HELPERS_START ==== */
+/* ---------------------------------------------------------------------------
+ * 7.x 自定义规则（面板「规则」页维护；KV: custom:rules:v1）
+ *
+ * 订阅生成时插入 MIHOMO_TEMPLATE 的 __CUSTOM_RULES__ 占位行（位于 cn-ip 直连之后、
+ * 落地敏感规则之前），自上而下首次命中即生效，可覆盖后面的默认分流。
+ * ------------------------------------------------------------------------- */
+const KV_CUSTOM_RULES = "custom:rules:v1";
+const CUSTOM_RULES_MAX = 200;
+const CUSTOM_RULE_TYPES = new Set([
+    "GEOSITE", "GEOIP", "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX",
+    "IP-CIDR", "IP-CIDR6", "IP-ASN", "SRC-IP-CIDR", "RULE-SET",
+    "DST-PORT", "SRC-PORT", "PROCESS-NAME", "PROCESS-PATH", "NETWORK", "MATCH",
+]);
+
+/** 校验并归一化单条自定义规则；返回 { rule } 或 { error }。注释行（# 开头）原样保留。 */
+function validateCustomRule(raw) {
+    if (typeof raw !== "string") return { error: "规则必须是字符串" };
+    const line = raw.trim();
+    if (!line) return { error: "规则为空" };
+    if (line.length > 300) return { error: "规则过长（最多 300 字符）" };
+    if (line.startsWith("#")) return { rule: line };
+    const parts = line.split(",").map((s) => s.trim());
+    const type = parts[0].toUpperCase();
+    if (!CUSTOM_RULE_TYPES.has(type)) return { error: `不支持的规则类型：${parts[0] || "(空)"}` };
+    if (type === "MATCH") {
+        if (parts.length !== 2) return { error: "MATCH 需要且仅需要 2 段（MATCH,策略）" };
+        const target = parts[1] || "";
+        if (!target || /[,\r\n]/.test(target) || target.length > 40) return { error: "目标策略不合法" };
+        return { rule: `MATCH,${target}` };
+    }
+    const need = 3;
+    if (parts.length < need) return { error: `字段不足：${type} 至少需要 ${need} 段（类型,值,策略）` };
+    if (parts.length > need + 1) return { error: "字段过多" };
+    const value = parts[1] || "";
+    if (!value || /[\s,]/.test(value)) return { error: "规则值不能为空，也不能包含空格或逗号" };
+    const target = parts[2] || "";
+    if (!target || /[,\r\n]/.test(target) || target.length > 40) return { error: "目标策略不合法" };
+    let extra = "";
+    if (parts.length === need + 1) {
+        if (parts[need].toLowerCase() !== "no-resolve") return { error: "附加参数只支持 no-resolve" };
+        extra = ",no-resolve";
+    }
+    return { rule: `${type},${value},${target}${extra}` };
+}
+
+/** 批量校验：返回 { rules, invalid: [{ index, line, error }] }（index 从 1 开始）。 */
+function validateCustomRules(input) {
+    const list = Array.isArray(input) ? input : [];
+    const rules = [];
+    const invalid = [];
+    const seen = new Set();
+    for (let i = 0; i < list.length; i++) {
+        if (rules.length >= CUSTOM_RULES_MAX) {
+            invalid.push({ index: i + 1, line: String(list[i]).slice(0, 80), error: `超过上限 ${CUSTOM_RULES_MAX} 条` });
+            continue;
+        }
+        const r = validateCustomRule(list[i]);
+        if (r.error) { invalid.push({ index: i + 1, line: String(list[i]).slice(0, 80), error: r.error }); continue; }
+        if (seen.has(r.rule)) continue;
+        seen.add(r.rule);
+        rules.push(r.rule);
+    }
+    return { rules, invalid };
+}
+
+/** 仅保留合法规则（去重、去非法），供订阅渲染 / 读取 KV 时使用，永不抛错。 */
+function normalizeCustomRules(input) {
+    return validateCustomRules(input).rules;
+}
+
+/** 读取 KV 里的自定义规则；KV 未绑定 / 读取失败 / 数据损坏都返回 []（订阅照常生成）。 */
+async function loadCustomRules(env) {
+    try {
+        if (!env || !env.KV) return [];
+        const raw = await kvJson(env, KV_CUSTOM_RULES);
+        return normalizeCustomRules(raw);
+    } catch {
+        return [];
+    }
+}
+
+/** 把自定义规则渲染成 rules 段的缩进行；为空返回空数组（占位行整行删除）。 */
+function renderCustomRules(rules) {
+    const list = normalizeCustomRules(rules);
+    if (!list.length) return [];
+    const out = ["  # —— 自定义规则（面板「规则」页维护，自上而下首次命中生效）——"];
+    for (const rule of list) {
+        out.push(rule.startsWith("#") ? `  ${rule}` : `  - ${rule}`);
+    }
+    return out;
+}
+
+/* ==== CUSTOM_RULES_HELPERS_END ==== */
+/**
  * 按 MIHOMO_TEMPLATE 头部注释的占位符约定，把模板 + 节点数据渲染成最终订阅。
  * 按行处理并跳过注释行：模板头注释里写着占位符名本身，全局 replaceAll 会污染注释。
  *
- * 四个占位符（缺省参数保证旧调用方行为不变）：
+ * 五个占位符（缺省参数保证旧调用方行为不变）：
  *   - __PROXIES__          独占行，整体替换为 proxies 块；
  *   - __VPNGATE_PROXIES__  独占行，有落地节点则替换为节点块（其前补 1 个空行，与 WARP 节点块
  *                          的分块风格一致），无则整行删除（不留空行）；
  *   - __NODE_NAMES__       行内替换为全部 WARP 节点名（🚀 节点选择 / ⚡ 自动选择 两组各一次）；
- *   - __LANDING_PROXIES__  行内替换为 ["🚀 节点选择"] 或 ["🚀 节点选择", "🇦🇺 澳大利亚-住宅-1", "🇯🇵 日本-住宅-1", ...]；
- *                          首项固定「🚀 节点选择」，其余节点先排序再添加
- *                          （国家代码升序 → 住宅优先于机房 → 序号数值升序，见 compareVpnGateNames）。
+ *   - __LANDING_PROXIES__  行内替换为 ["🚀 节点选择"]（无落地）或 ["🏠 落地自动", "🚀 节点选择", "JP住宅-1", ...]；
+ *                          其余落地节点先按「国家代码升序 → 住宅优先于机房 → 序号数值升序」排序再添加；
+ *   - __LANDING_AUTO_GROUP__  独占行，有落地节点则替换为「🏠 落地自动」分组（url-test），无则整行删除。
+ *   - __CUSTOM_RULES__        独占行，有自定义规则则替换为规则行（面板「规则」页维护），无则整行删除。
  *
  * @param {string} template MIHOMO_TEMPLATE 原文
- * @param {{proxies: string, nodeNames: string[], vpnGateProxies?: string, vpnGateNames?: string[]}} data
+ * @param {{proxies: string, nodeNames: string[], vpnGateProxies?: string, vpnGateNames?: string[], customRules?: string[]}} data
  *        proxies: 节点块文本，首字符为 "\n"（"\n  - name: ..."）；
  *        nodeNames: 平铺的节点名列表，注入 __NODE_NAMES__；
  *        vpnGateProxies: VPN Gate 节点块文本（首字符为 "\n"，相邻节点块之间以 1 个空行分隔），
  *                        省略/空串时删除占位行；
  *        vpnGateNames: VPN Gate 节点名列表（按 proxies 定义顺序传入），注入 __LANDING_PROXIES__；
+ *        customRules: 自定义规则列表（如 "GEOSITE,openai,🏠 落地家宽"），注入 __CUSTOM_RULES__
  *                        渲染时先排序再添加（国家代码升序 → 住宅优先于机房 → 序号数值升序），
  *                        首项固定为「🚀 节点选择」；传入数组不会被原地修改
  * @returns {string} 可被 mihomo 直接加载的完整 YAML
  */
-function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [] }) {
+function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [], customRules = [], ipv6Tunnel = false }) {
     if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
     const names = renderNodeNames(nodeNames);
     const landing = renderLandingProxies(vpnGateNames);
@@ -2666,7 +3041,21 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
             }
             continue;
         }
-        lines.push(line.split("__NODE_NAMES__").join(names).split("__LANDING_PROXIES__").join(landing));
+        if (line.trim() === "__LANDING_AUTO_GROUP__") {
+            // 无落地节点时不输出该行（整行删除，不留下缩进空行）
+            const autoGroup = renderLandingAutoGroup(vpnGateNames);
+            if (autoGroup) lines.push(autoGroup);
+            continue;
+        }
+        if (line.trim() === "__CUSTOM_RULES__") {
+            // 无自定义规则时整行删除；有则替换为规则行（# 注释行原样缩进）
+            for (const r of renderCustomRules(customRules)) lines.push(r);
+            continue;
+        }
+        const rendered = line.split("__NODE_NAMES__").join(names).split("__LANDING_PROXIES__").join(landing);
+        lines.push(ipv6Tunnel && /^\s*ipv6:\s*false\s*$/.test(rendered)
+            ? rendered.replace(/ipv6:\s*false/, "ipv6: true")
+            : rendered);
     }
     const out = lines.join("\n");
     const dataLines = out
@@ -2680,27 +3069,28 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
 
 /**
  * 生成最终订阅 YAML：按端点配置交叉展开生成全部 WARP 节点，填充策略组与节点名，
- * 并把已选点的 VPN Gate OpenVPN 落地节点（带 name）拼进 proxies 与「🏠 落地选择」分组。
+ * 并把已选点的 VPN Gate OpenVPN 落地节点（带 name）拼进 proxies 与「🏠 落地家宽」分组。
  * 节点块排版：WARP 块之间、落地节点块之间、以及最后一个 WARP 块与首个落地节点块之间，
  * 均以恰好 1 个空行分隔（空行对 YAML 合法，便于人眼分辨相邻节点块）。
  * @param {object} wg AmneziaWG 设备记录
  * @param {object} masque MASQUE 设备记录
  * @param {object[]} [vpnGateNodes] 已选点的 VPN Gate 节点数组（元素含 name 与渲染所需字段）；
- *        省略/空数组时「🏠 落地选择」只有 ["🚀 节点选择"]（不套落地），输出为 WARP 节点 + 3 个分组；
+ *        省略/空数组时「🏠 落地家宽」只有 ["🚀 节点选择"]（敏感流量回退 WARP 直连），输出为 WARP 节点 + 3 个分组；
+ *        有落地节点时额外多一个「🏠 落地自动」分组（url-test），共 4 个分组；
  *        数组顺序 = proxies: 里的落地节点定义顺序（库存 + 上游合并顺序），此处不做排序；
- *        「🏠 落地选择」成员列表另由 renderLandingProxies 排序（国家代码升序 → 住宅优先于机房 →
+ *        「🏠 落地家宽」成员列表另由 renderLandingProxies 排序（国家代码升序 → 住宅优先于机房 →
  *        序号数值升序，首项固定「🚀 节点选择」），两者顺序可以不同
  * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false) {
-    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6);
-    const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, customRules = [], ipv6Tunnel = false, exclude = []) {
+    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6, ipv6Tunnel, exclude);
+    const gate = Array.isArray(vpnGateNodes) && !(Array.isArray(exclude) && exclude.includes("VPNGate")) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
     const vpnGateNames = gate.map((node) => String(node.name));
-    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames, vpnGateProxies, vpnGateNames });
+    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames, vpnGateProxies, vpnGateNames, customRules, ipv6Tunnel });
 }
 
 /* ---------------------------------------------------------------------------
@@ -2859,11 +3249,11 @@ function shadowrocketMasqueLink(dev, endpoint, name, network) {
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string[]} 链接数组，顺序与 mihomo 订阅里的节点顺序一致
  */
-function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, exclude = []) {
     const used = new Set();
     const links = [];
 
-    for (const protocol of PROTOCOL_ORDER) {
+    for (const protocol of activeProtocolOrder(exclude)) {
         expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
             const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
             if (protocol === PROTOCOL_AWG) {
@@ -2887,8 +3277,8 @@ function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, include
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} Base64 订阅正文（UTF-8 安全）
  */
-function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
-    const links = 生成Shadowrocket链接(wg, masque, endpoints, includeIpv6);
+function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, exclude = []) {
+    const links = 生成Shadowrocket链接(wg, masque, endpoints, includeIpv6, exclude);
     if (!links.length) throw new Error("shadowrocket subscription is empty");
     return b64(te.encode(links.join("\n")));
 }
@@ -2916,11 +3306,20 @@ function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, include
  *     `{"kv":库存有效节点数,"upstream":上游本次有效节点数,"merged":最终下发节点数,"stats":{分组计数}}`
  *     （见 summarizeVpnGateNodeStats / logVpnGatePoolStats），只含数量与「国家代码 + 类别」分组名，
  *     不含 token / host / 端口 / 凭据；日志失败静默忽略，绝不影响订阅响应。
- * 任何失败（网络、解析、KV）都不影响订阅生成：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]。
+ * 任何失败（网络、解析、KV）都不影响订阅生成：落地节点为空时「🏠 落地家宽」只剩 ["🚀 节点选择"]。
  * ------------------------------------------------------------------------- */
 
-/** VPN Gate 公共 API 地址（iphone CSV 接口，第 14 列为 .ovpn 的 base64）。 */
-const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
+/** VPN Gate 公共 API 拉取地址列表（iphone CSV 接口，第 14 列为 .ovpn 的 base64）；按顺序尝试：
+ *  1) 本仓库 `vpngate-data` 分支镜像（GitHub Actions 每 15 分钟抓取提交；Cloudflare 边缘与国内网络拉不到 vpngate.net 时的主通道）；
+ *  2) jsDelivr 上的同一镜像（备用 CDN）；
+ *  3) vpngate.net 官方 https；
+ *  4) vpngate.net 官方 http 兜底。 */
+const VPNGATE_API_URLS = [
+    "https://raw.githubusercontent.com/ybd156/WARP.yaml/vpngate-data/vpngate.csv",
+    "https://cdn.jsdelivr.net/gh/ybd156/WARP.yaml@vpngate-data/vpngate.csv",
+    "https://www.vpngate.net/api/iphone/",
+    "http://www.vpngate.net/api/iphone/",
+];
 /**
  * 单次上游最多选取的落地节点数（与上游客户端连接候选上限一致）：
  * 既是一次上游成功写入 KV 库存的节点数上限（库存就是某次上游结果的原样快照，不会累积），
@@ -2928,7 +3327,9 @@ const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
  */
 const VPNGATE_MAX_NODES = 24;
 /** 拉取 VPN Gate API 的超时（毫秒）；超时后保留流式读取中已完整收到的 CSV 行。 */
-const VPNGATE_TIMEOUT_MS = 6000;
+const VPNGATE_TIMEOUT_MS = 15000;
+/** 单个 VPN Gate API 地址的单次尝试超时（毫秒）；https 挂住时也要留预算给 http 兜底。 */
+const VPNGATE_ATTEMPT_TIMEOUT_MS = 7000;
 /** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
 const VPNGATE_DIALER_PROXY = "🚀 节点选择";
 /** 落地节点命名的类别后缀：家宽（普通节点，排序靠前）与机房（public-vpn 前缀的节点）。 */
@@ -3545,53 +3946,58 @@ function renderVpnGateProxy(node) {
 }
 
 /**
- * 拉取 VPN Gate API 的 CSV 正文（6s 超时，仅 2xx 视为成功）。
- * 流式读取响应体并逐块累积成文本：
- *   - 正常读完：返回完整 CSV 正文（与 res.text() 等价）；
- *   - 超时 / 读流中断（含 AbortError）：不丢弃已收到的数据，截到最后一个换行符为止
- *     （丢弃末尾可能不完整的半行）后返回，使慢响应下仍能解析出住宅落地节点；
- *   - 未收到任何完整行、非 2xx、连接失败等：返回空串。
- * 不抛错。
- * @returns {Promise<string>} CSV 正文 / 已完整收到的行，或空串
+ * 拉取 VPN Gate API 的 CSV 正文：按 VPNGATE_API_URLS 顺序逐个尝试（镜像优先，官方 https/http 兜底），
+ * 总预算 VPNGATE_TIMEOUT_MS，单次尝试最多 VPNGATE_ATTEMPT_TIMEOUT_MS；仅 2xx 且正文非空视为成功。
+ * 支持流式读取：读取中断（超时 / 网络断开）时保留已完整收到的行（截到最后一个换行符），交给下游解析。
+ * 任何失败（超时 / 网络异常 / 非 2xx）都返回空串，不抛错。
+ * @returns {Promise<string>} CSV 正文，或空串
  */
 async function fetchVpnGateCsv() {
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-        try { controller.abort(); } catch { /* 忽略 */ }
-    }, VPNGATE_TIMEOUT_MS);
-    try {
-        const res = await fetch(VPNGATE_API_URL, {
-            method: "GET",
-            headers: { "User-Agent": VPNGATE_USER_AGENT },
-            signal: controller.signal,
-        });
-        if (!res || !res.ok) return "";
-        // 无流式能力的环境（无 body / getReader）回退到一次性读取
-        const reader = res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
-        if (!reader) return await res.text();
-
-        const decoder = new TextDecoder();
-        let text = "";
+    const deadline = Date.now() + VPNGATE_TIMEOUT_MS;
+    for (const apiUrl of VPNGATE_API_URLS) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const attemptMs = Math.min(remaining, VPNGATE_ATTEMPT_TIMEOUT_MS);
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            try { controller.abort(); } catch { /* 忽略 */ }
+        }, attemptMs);
         try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (value) text += decoder.decode(value, { stream: true });
+            const res = await fetch(apiUrl, {
+                method: "GET",
+                headers: { "User-Agent": VPNGATE_USER_AGENT },
+                signal: controller.signal,
+            });
+            if (!res || !res.ok) continue;
+            // 无流式能力的环境（无 body / getReader）回退到一次性读取
+            const reader = res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
+            let text = "";
+            if (!reader) {
+                text = await res.text();
+            } else {
+                const decoder = new TextDecoder();
+                try {
+                    while (true) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        if (value) text += decoder.decode(value, { stream: true });
+                    }
+                    text += decoder.decode();
+                } catch {
+                    // 超时 / 读取中断：保留已完整收到的行（截到最后一个换行符，丢弃半行）
+                    try { Promise.resolve(reader.cancel()).catch(() => { /* 忽略 */ }); } catch { /* 忽略 */ }
+                    const cut = text.lastIndexOf("\n");
+                    text = cut >= 0 ? text.slice(0, cut) : "";
+                }
             }
-            // 流正常结束：flush 解码器残留字节，返回完整正文
-            text += decoder.decode();
-            return text;
+            if (text) return text;
         } catch {
-            // 超时 / 读取中断：保留已完整收到的行（截到最后一个换行符，丢弃半行）
-            try { Promise.resolve(reader.cancel()).catch(() => { /* 忽略 */ }); } catch { /* 忽略 */ }
-            const cut = text.lastIndexOf("\n");
-            return cut >= 0 ? text.slice(0, cut) : "";
+            /* 本地址失败：继续尝试下一个 */
+        } finally {
+            clearTimeout(timer);
         }
-    } catch {
-        return "";
-    } finally {
-        clearTimeout(timer);
     }
+    return "";
 }
 
 /**
@@ -3794,10 +4200,16 @@ async function loadVPNGatePool(env) {
     }
 
     // 3) 上游成功：先把最新版原样写入库存（不设 TTL、不写合并结果），再合并下发
-    try {
-        await kvPutJson(env, KV_VPNGATE, { at: Date.now(), nodes: fresh });
-    } catch {
-        // kvPutJson 本身已吞错；这里再兜一层，写失败不影响本次仍然下发合并结果
+    //    免费 KV 每天只有 1000 次 put：与库存相同、或距上次写入不足 10 分钟时跳过写（最多约 144 次/天）
+    const stockAt = cached && Number.isFinite(cached.at) ? cached.at : 0;
+    const freshJson = JSON.stringify(fresh);
+    const stockJson = JSON.stringify(vpnGateStockNodes(cached));
+    if (freshJson !== stockJson && Date.now() - stockAt >= 10 * 60 * 1000) {
+        try {
+            await kvPutJson(env, KV_VPNGATE, { at: Date.now(), nodes: fresh });
+        } catch {
+            // kvPutJson 本身已吞错；这里再兜一层，写失败不影响本次仍然下发合并结果
+        }
     }
     let merged;
     try {
@@ -3985,6 +4397,8 @@ function fallbackLoginHtml() {
         form.addEventListener("submit", function (ev) {
             ev.preventDefault();
             if (loading) return;
+            var usernameInput = document.getElementById("username");
+            var username = usernameInput ? usernameInput.value.trim() : "";
             var password = input.value;
             if (!password) {
                 showError("请输入管理员密码");
@@ -3998,7 +4412,7 @@ function fallbackLoginHtml() {
                 method: "POST",
                 credentials: "same-origin",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ password: password })
+                body: JSON.stringify({ username: username, password: password })
             })
                 .then(function (res) {
                     return res.json().catch(function () {
@@ -4012,7 +4426,7 @@ function fallbackLoginHtml() {
                         location.replace("/admin/");
                         return;
                     }
-                    if (r.status === 401) showError("密码错误");
+                    if (r.status === 401) showError("账号或密码不正确");
                     else if (r.status === 429) showError((r.body && r.body.error) || "尝试次数过多，请 10 分钟后再试");
                     else showError((r.body && r.body.error) || ("登录失败（HTTP " + r.status + "）"));
                     setLoading(false);
@@ -4166,6 +4580,12 @@ html[data-theme="dark"] .theme-toggle .icon-moon{display:none}
         <p class="lede">输入管理员密码，进入订阅控制台。</p>
 
         <form id="login-form" novalidate>
+            <label class="field-label" for="username">管理员账号</label>
+            <div class="input-shell">
+                <input id="username" name="username" type="text" autocomplete="username"
+                       placeholder="请输入管理员账号">
+            </div>
+
             <label class="field-label" for="password">管理员密码</label>
             <div class="input-shell" id="password-shell">
                 <svg class="icon field-icon" aria-hidden="true"><use href="#i-lock"></use></svg>
@@ -4335,20 +4755,24 @@ async function handleLogin(request, env, host, ua) {
     let payload = {};
     try { payload = await request.json(); } catch { payload = {}; }
     const password = payload && typeof payload.password === "string" ? payload.password : "";
+    const username = payload && typeof payload.username === "string" ? payload.username.trim() : "";
 
     const expect = authKey(env, host, ua);
-    const candidate = md5(password + host + ua);
-    if (!password || !safeEqual(candidate, expect)) {
+    const __login = await onboardingLoginSecret(env, username, password);
+    const candidate = md5(__login.secret + host + ua);
+    if (!password || !__login.okUser || !safeEqual(candidate, expect)) {
         // await request.json() 期间同 IP 的并发请求可能已经改过计数，这里重新取一次并判限。
         // 下面整段（取计数 → 判限 → 递增写回）没有任何 await，JS 单线程下不会被别的请求穿插。
         if (readLoginFailures(ip) >= LOGIN_FAIL_LIMIT) {
             return json({ ok: false, error: "尝试次数过多，请 10 分钟后再试" }, 429);
         }
         recordLoginFailure(ip);
-        return json({ ok: false, error: "密码错误" }, 401);
+        await appendAccessLog(env, { type: "login", ok: false, user: username, ip: requestClientIp(request) || ip, ua: requestUa(request) });
+        return json({ ok: false, error: "账号或密码不正确" }, 401);
     }
 
     LOGIN_FAIL_STORE.delete(ip);
+    await appendAccessLog(env, { type: "login", ok: true, user: username, ip: requestClientIp(request) || ip, ua: requestUa(request) });
     const headers = new Headers(JSON_HEADERS);
     headers.set("set-cookie", sessionCookie(expect, COOKIE_MAX_AGE));
     return new Response(JSON.stringify({ ok: true, key: expect }), { status: 200, headers });
@@ -4372,7 +4796,7 @@ async function handleStatus(env, url, host, ua) {
         admin: !!(env && env.ADMIN),
         rawBase: rawBase(env),
         subTokenMasked: masked,
-        subUrlMasked: `${url.origin}/sub?token=${masked}`,
+        subUrlMasked: `${url.origin}/sub?token=${masked}&interval=24`,
         wg: wgSummary(wg),
         masque: masqueSummary(masque),
     });
@@ -4380,10 +4804,31 @@ async function handleStatus(env, url, host, ua) {
 
 async function handleSubToken(env, url, host, ua) {
     const token = await ensureSubToken(env, host, ua);
-    return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}` });
+    return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}&interval=24` });
 }
 
 async function handleSubTokenReset(env, url, host, ua) {
+    // 重置链接同时轮换主订阅的 WARP 设备凭证：旧链接立即 404，旧配置（即使不更新订阅）也立即失效
+    // 旧设备必须直读 KV（绕过 5 分钟内存缓存），否则别的 isolate 刚换过设备时会注销错对象、漏注销真旧设备
+    const oldWg = await kvReadJsonDirect(env, KV_WG).catch(() => null);
+    const oldMasque = await kvReadJsonDirect(env, KV_MASQUE).catch(() => null);
+    let creds = null;
+    try {
+        creds = await registerSubCredentials();
+    } catch (e) {
+        return json({ ok: false, error: `重置失败：新凭证注册失败（${errText(e)}）` }, 502);
+    }
+    const wroteWg = await kvPutJson(env, KV_WG, creds.wg);
+    const wroteMasque = await kvPutJson(env, KV_MASQUE, creds.masque);
+    if (!wroteWg || !wroteMasque) {
+        try {
+            await revokeDeviceCred(creds.wg);
+            await revokeDeviceCred(creds.masque);
+        } catch { /* 回滚新设备失败不影响报错 */ }
+        return json({ ok: false, error: "重置失败：写入 KV 失败" }, 500);
+    }
+    const revokedWg = await revokeReplacedDevice(env, oldWg, creds.wg, "wg");
+    const revokedMasque = await revokeReplacedDevice(env, oldMasque, creds.masque, "masque");
     // 先取当前记录，确保新 token 与旧值不同（同一毫秒内连续重置也成立）
     // readSubTokenRecord 直读 KV（token 不在内存缓存白名单），这里的 kvPutJson 也不需要
     // 失效任何缓存：别的 isolate 下一次 /sub 直读 KV 就会拿到新 token，旧 token 立刻失效。
@@ -4391,7 +4836,8 @@ async function handleSubTokenReset(env, url, host, ua) {
     const next = uniqueSubToken(env, host, ua, previous);
     await kvPutJson(env, KV_SUB_TOKEN, next);
     const token = next.token;
-    return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}` });
+    await appendAuditLog(env, "subtoken.reset", "重置主订阅链接（轮换 WARP 设备）", "", ua);
+    return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}&interval=24`, revoked: { wg: revokedWg, masque: revokedMasque } });
 }
 
 async function handleKeys(env) {
@@ -4437,18 +4883,21 @@ function isIpv6Request(request) {
     return isIpv6Address(requestClientIp(request));
 }
 
-async function handleSub(env, url, ua, includeIpv6 = false) {
+async function handleSub(env, url, ua, includeIpv6 = false, clientIp = "", ctx = null) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
     if (!url.searchParams.has("token")) return subNotFound();
     const token = url.searchParams.get("token") || "";
     if (!token) return subNotFound();
     // 直读 KV 取当前 token（不走内存缓存）：重置后旧链接立刻 404，不受 300s 缓存影响
-    const stored = await readSubToken(env);
-    if (!stored || !safeEqual(token, stored)) return subNotFound();
+    const subMatch = await matchSubscription(env, token);
+    if (!subMatch) return subNotFound();
+    await runInBackground(ctx, recordSubPull(env, subMatch, typeof clientIp === "string" ? clientIp : "", ua));
 
-    const wg = await kvJson(env, KV_WG);
-    const masque = await kvJson(env, KV_MASQUE);
+    const ownCreds = subMatch.kind === "extra" && subMatch.wg && subMatch.masque;
+    const [wg, masque] = ownCreds
+        ? [subMatch.wg, subMatch.masque]
+        : await Promise.all([kvJson(env, KV_WG), kvJson(env, KV_MASQUE)]);
     if (!wg || !masque) return subNotFound();
 
     // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
@@ -4458,17 +4907,20 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
         if (shadowrocket) {
             // 小火箭订阅不含落地节点：不请求 VPN Gate、也不读 / 不写 vpngate:pool:v2，
             // 但同样实时拉一次 admin/ips.json 决定节点端点
-            const endpoints = await resolveEndpoints(env, ua);
-            body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6);
+            const [endpoints, nodeOptions] = await Promise.all([resolveEndpoints(env, ua), loadNodeOptions(env)]);
+            body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6, effectiveNodeExclude(subMatch, nodeOptions));
         } else {
             // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）与在线端点配置。
-            // 两者都永不抛错：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]；
+            // 两者都永不抛错：落地节点为空时「🏠 落地家宽」只剩 ["🚀 节点选择"]；
             // resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
-            const [vpnGateNodes, endpoints] = await Promise.all([
+            const [vpnGateNodes, endpoints, customRules, tunnelIpv6, nodeOptions] = await Promise.all([
                 loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
+                loadCustomRules(env),
+                loadTunnelIpv6(env),
+                loadNodeOptions(env),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, customRules, tunnelIpv6, effectiveNodeExclude(subMatch, nodeOptions));
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
@@ -4484,7 +4936,7 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
             "content-disposition": 'attachment; filename="Warp.yaml"',
             "Profile-web-page-url": url.protocol + "//" + url.host,
             "Cache-Control": "no-store",
-            "profile-update-interval": "24",
+            "profile-update-interval": String(parseSubInterval(url)),
         },
     });
 }
@@ -4514,8 +4966,1590 @@ async function handleStats(env, method = "GET", ua = "") {
  * 12. 路由总入口
  * ========================================================================== */
 
+/* ==== ONBOARDING_START ==== */
+/* 首次部署引导（由 scripts/apply-onboarding.mjs 注入，勿在 _worker.js 里手改）
+ *
+ * 首次部署（未配置 env.ADMIN，且 KV 里没有 auth:admin:v1）时，访问 / 或 /setup
+ * 显示引导页：设置管理员账号、密码与后台入口路径（可随机生成）。
+ * 配置写入 KV：auth:admin:v1 = { v:1, user, salt, secret, path, createdAt }
+ *   secret = SHA-256(salt + ":" + password + ":warp-admin-v1") 的十六进制（不存明文密码）
+ * 之后以 secret 作为 env.ADMIN 的有效值（Object.create 包装，不改原 env 对象），
+ * 原有鉴权 / 会话 / 订阅 token 推导全部沿用原逻辑。
+ * 已通过环境变量 ADMIN 配置的旧部署保持原样（KV 引导配置优先于 env.ADMIN）。
+ * 初始化完成后 / 与 /setup 由原有路由返回 404，只保留隐藏入口路径可进入后台。
+ */
+const KV_ONBOARDING_ADMIN = "auth:admin:v1";
+const ONBOARDING_PATH_PREFIX = "warp-panel-";
+const ONBOARDING_RESERVED_PATHS = new Set(["sub", "stats", "admin", "api", "setup", "index.html", "favicon.ico", "robots.txt"]);
+
+async function readOnboardingConfig(env) {
+    if (!env || !env.KV) return null;
+    const cfg = await kvJson(env, KV_ONBOARDING_ADMIN);
+    if (!cfg || typeof cfg !== "object") return null;
+    if (typeof cfg.user !== "string" || !cfg.user) return null;
+    if (typeof cfg.secret !== "string" || !cfg.secret) return null;
+    if (typeof cfg.salt !== "string" || !cfg.salt) return null;
+    if (typeof cfg.path !== "string" || !cfg.path) return null;
+    return cfg;
+}
+
+/** 以引导配置包装 env：ADMIN=secret、ADMIN_USER、ADMIN_SALT、ADMIN_PATH，其余属性经原型链透传。 */
+function withOnboardingAdmin(env, cfg) {
+    if (!cfg) return env;
+    const wrapped = Object.create(env);
+    const props = { ADMIN: cfg.secret, ADMIN_USER: cfg.user, ADMIN_SALT: cfg.salt, ADMIN_PATH: cfg.path };
+    for (const key of Object.keys(props)) {
+        Object.defineProperty(wrapped, key, { value: props[key], enumerable: true, configurable: true, writable: true });
+    }
+    return wrapped;
+}
+
+function onboardingHex(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
+    return out;
+}
+
+function onboardingRandomHex(byteLen) {
+    const buf = new Uint8Array(byteLen);
+    crypto.getRandomValues(buf);
+    return onboardingHex(buf);
+}
+
+async function onboardingHashPassword(password, salt) {
+    const data = te.encode(String(salt) + ":" + String(password) + ":warp-admin-v1");
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return onboardingHex(new Uint8Array(digest));
+}
+
+/** 登录时的口令换算：引导配置（有 salt）走加盐哈希 + 账号校验；旧 env.ADMIN 部署原样返回明文口令。 */
+async function onboardingLoginSecret(env, username, password) {
+    if (env && typeof env.ADMIN_SALT === "string" && env.ADMIN_SALT) {
+        const expectUser = typeof env.ADMIN_USER === "string" ? env.ADMIN_USER : "";
+        const okUser = expectUser ? safeEqual(String(username || "").trim(), expectUser) : true;
+        if (!okUser || !password) return { okUser: false, secret: "" };
+        const secret = await onboardingHashPassword(password, env.ADMIN_SALT);
+        return { okUser: true, secret };
+    }
+    return { okUser: true, secret: password };
+}
+
+function onboardingNormalizePath(raw) {
+    return String(raw === null || raw === undefined ? "" : raw).trim().replace(/^\/+/, "").replace(/\/+$/, "");
+}
+
+function onboardingValidateUser(user) {
+    if (!user) return "请填写管理员账号";
+    if (user.length < 2 || user.length > 32) return "管理员账号长度需为 2–32 个字符";
+    if (/\s/.test(user)) return "管理员账号不能包含空白字符";
+    return "";
+}
+
+function onboardingValidatePassword(password) {
+    if (!password || password.length < 8) return "密码至少 8 个字符";
+    if (password.length > 128) return "密码不能超过 128 个字符";
+    return "";
+}
+
+function onboardingValidatePath(p) {
+    if (!p) return "请填写后台入口路径";
+    if (p.length < 4 || p.length > 64) return "入口路径长度需为 4–64 个字符";
+    if (!/^[A-Za-z0-9._~-]+$/.test(p)) return "入口路径只能包含字母、数字和 - _ . ~";
+    if (ONBOARDING_RESERVED_PATHS.has(p.toLowerCase())) return "该入口路径为系统保留，请更换";
+    return "";
+}
+
+function onboardingEscapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function onboardingPageHtml(initialPath, origin, kvMissing) {
+    const safePath = onboardingEscapeHtml(initialPath || "");
+    const safeOrigin = onboardingEscapeHtml(origin || "");
+    const kvNote = kvMissing
+        ? '<div class="note danger">当前 Worker 未绑定 KV 命名空间（变量名 <code>KV</code>），请先在 Cloudflare 控制台绑定后刷新本页。</div>'
+        : "";
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<title>初始化 · 管理员引导</title>
+<style>
+:root{color-scheme:light dark;--bg:#f1ede4;--card:#fffdf8;--ink:#151a20;--muted:#535e68;--line:#e4dccd;--accent:#bf4515;--on-accent:#fffaf5;--danger:#b3261e;--ok:#1f6f43;--ok-bg:rgba(31,111,67,.10);--err-bg:rgba(179,38,30,.09);--code-bg:#f8f3e9}
+@media (prefers-color-scheme: dark){:root{--bg:#0b0f14;--card:#11171e;--ink:#eef3f6;--muted:#9aa8b5;--line:rgba(255,255,255,.10);--accent:#ff7f4d;--on-accent:#1d0c05;--danger:#ff7b72;--ok:#6fd39a;--ok-bg:rgba(111,211,154,.12);--err-bg:rgba(255,123,114,.12);--code-bg:#161e27}}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px;background:var(--bg);color:var(--ink);font-family:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+.wrap{width:100%;max-width:460px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 24px;box-shadow:0 28px 70px -40px rgba(52,34,12,.42)}
+.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);font-weight:700}
+h1{margin:6px 0 8px;font-size:22px;line-height:1.3}
+.lede{margin:0 0 18px;color:var(--muted);font-size:13px}
+.note{border-radius:10px;padding:10px 12px;margin:0 0 14px;font-size:13px}
+.note.danger{background:var(--err-bg);color:var(--danger)}
+.field-label{display:block;margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--muted)}
+input[type=text],input[type=password]{width:100%;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink);font:inherit;font-size:14px;outline:none}
+input[type=text]:focus,input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(191,69,21,.15)}
+.path-row{display:flex;align-items:center;gap:6px}
+.path-prefix{color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:15px}
+.path-row input{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace}
+.btn-ghost{flex:none;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
+.hint{margin:8px 0 0;font-size:12px;color:var(--muted);word-break:break-all}
+.hint code{font-family:ui-monospace,Consolas,monospace;background:var(--code-bg);padding:1px 5px;border-radius:5px;color:var(--ink)}
+.form-error,.form-ok{border-radius:10px;padding:10px 12px;margin:14px 0 0;font-size:13px;word-break:break-all}
+.form-error{background:var(--err-bg);color:var(--danger)}
+.form-ok{background:var(--ok-bg);color:var(--ok)}
+.btn-primary{width:100%;height:44px;margin-top:18px;border:0;border-radius:10px;background:var(--accent);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+.btn-primary:disabled{opacity:.6;cursor:default}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="eyebrow">First Run Setup</div>
+  <h1>初始化你的 WARP 面板</h1>
+  <p class="lede">首次部署需要设置管理员账号与后台入口路径。入口路径是之后进入管理后台的唯一地址，请妥善保存。</p>
+  ${kvNote}
+  <form id="setup-form" novalidate>
+    <label class="field-label" for="setup-user">管理员账号</label>
+    <input id="setup-user" name="username" type="text" autocomplete="username" maxlength="32" placeholder="2–32 个字符" required>
+
+    <label class="field-label" for="setup-pass">管理员密码</label>
+    <input id="setup-pass" name="password" type="password" autocomplete="new-password" maxlength="128" placeholder="至少 8 个字符" required>
+
+    <label class="field-label" for="setup-pass2">确认密码</label>
+    <input id="setup-pass2" name="password2" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入密码" required>
+
+    <label class="field-label" for="setup-path">后台入口路径</label>
+    <div class="path-row">
+      <span class="path-prefix">/</span>
+      <input id="setup-path" name="path" type="text" autocomplete="off" spellcheck="false" maxlength="64" value="${safePath}" placeholder="warp-panel-xxxxxxxx" required>
+      <button type="button" id="setup-random" class="btn-ghost">随机生成</button>
+    </div>
+    <p class="hint">完整入口：<code id="entry-preview">${safeOrigin}/${safePath}</code></p>
+
+    <div class="form-error" id="setup-error" role="alert" hidden></div>
+    <div class="form-ok" id="setup-ok" role="status" hidden></div>
+
+    <button class="btn-primary" id="setup-submit" type="submit">完成初始化</button>
+  </form>
+</main>
+<script>
+(function () {
+  var form = document.getElementById("setup-form");
+  if (!form) return;
+  var user = document.getElementById("setup-user");
+  var pass = document.getElementById("setup-pass");
+  var pass2 = document.getElementById("setup-pass2");
+  var pathInput = document.getElementById("setup-path");
+  var preview = document.getElementById("entry-preview");
+  var errBox = document.getElementById("setup-error");
+  var okBox = document.getElementById("setup-ok");
+  var btn = document.getElementById("setup-submit");
+  var rand = document.getElementById("setup-random");
+  var origin = location.origin;
+
+  function randomPath() {
+    var bytes = new Uint8Array(8);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    var hex = "";
+    for (var j = 0; j < bytes.length; j++) hex += ("0" + bytes[j].toString(16)).slice(-2);
+    return "warp-panel-" + hex;
+  }
+  function normPath(v) {
+    return String(v || "").trim().replace(/^\\/+/, "").replace(/\\/+$/, "");
+  }
+  function updatePreview() {
+    preview.textContent = origin + "/" + normPath(pathInput.value);
+  }
+  function showError(msg) {
+    okBox.hidden = true;
+    errBox.textContent = msg;
+    errBox.hidden = false;
+  }
+  if (rand) rand.addEventListener("click", function () {
+    pathInput.value = randomPath();
+    updatePreview();
+    errBox.hidden = true;
+  });
+  pathInput.addEventListener("input", updatePreview);
+  updatePreview();
+
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (btn.disabled) return;
+    var u = user.value.trim();
+    var p = pass.value;
+    var p2 = pass2.value;
+    var path = normPath(pathInput.value);
+    if (!u) { showError("请填写管理员账号"); user.focus(); return; }
+    if (p.length < 8) { showError("密码至少 8 个字符"); pass.focus(); return; }
+    if (p !== p2) { showError("两次输入的密码不一致"); pass2.focus(); return; }
+    if (!path) { showError("请填写后台入口路径"); pathInput.focus(); return; }
+    errBox.hidden = true;
+    btn.disabled = true;
+    btn.textContent = "正在初始化…";
+    fetch("/setup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: u, password: p, path: path })
+    }).then(function (res) {
+      return res.json().catch(function () {
+        return { ok: false, error: "响应解析失败（HTTP " + res.status + "）" };
+      }).then(function (body) {
+        return { status: res.status, body: body };
+      });
+    }).then(function (r) {
+      if (r.status === 200 && r.body && r.body.ok) {
+        okBox.textContent = "初始化完成，正在进入后台：" + r.body.entry;
+        okBox.hidden = false;
+        btn.textContent = "初始化完成";
+        setTimeout(function () { location.replace(r.body.entry); }, 600);
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = "完成初始化";
+      showError((r.body && r.body.error) || ("初始化失败（HTTP " + r.status + "）"));
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = "完成初始化";
+      showError("网络错误：" + (e && e.message ? e.message : e));
+    });
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
+async function handleOnboardingSetup(request, env, url, host, ua) {
+    const existing = await readOnboardingConfig(env);
+    if (existing) return text("Not Found", 404);
+    let payload = {};
+    try { payload = await request.json(); } catch { payload = {}; }
+    const user = String(payload && typeof payload.username === "string" ? payload.username : "").trim();
+    const password = payload && typeof payload.password === "string" ? payload.password : "";
+    let path = onboardingNormalizePath(payload && payload.path);
+    if (!path) path = ONBOARDING_PATH_PREFIX + onboardingRandomHex(8);
+
+    const userErr = onboardingValidateUser(user);
+    if (userErr) return json({ ok: false, error: userErr }, 400);
+    const pwErr = onboardingValidatePassword(password);
+    if (pwErr) return json({ ok: false, error: pwErr }, 400);
+    const pathErr = onboardingValidatePath(path);
+    if (pathErr) return json({ ok: false, error: pathErr }, 400);
+
+    const salt = onboardingRandomHex(16);
+    const secret = await onboardingHashPassword(password, salt);
+    const cfg = { v: 1, user: user, salt: salt, secret: secret, path: path, createdAt: Date.now() };
+    const saved = await kvPutJson(env, KV_ONBOARDING_ADMIN, cfg);
+    if (!saved) return json({ ok: false, error: "写入 KV 失败，请检查 KV 命名空间绑定" }, 500);
+
+    const effective = withOnboardingAdmin(env, cfg);
+    const key = authKey(effective, host, ua);
+    const headers = new Headers(JSON_HEADERS);
+    headers.set("set-cookie", sessionCookie(key, COOKIE_MAX_AGE));
+    return new Response(JSON.stringify({ ok: true, entry: `${url.origin}/${path}`, path: path, key: key }), { status: 200, headers });
+}
+
+/** 未初始化时接管 / 与 /setup 展示引导页；已初始化（或旧 env.ADMIN 部署）返回 null 交回原路由。 */
+async function handleOnboarding(request, env, url, host, ua, method) {
+    const pathname = url.pathname;
+    const isPage = pathname === "/" || pathname === "/index.html" || pathname === "/setup" || pathname === "/setup/";
+    if (!isPage) return null;
+
+    if (!env || !env.KV) {
+        if (method !== "GET" && method !== "HEAD") return json({ ok: false, error: "未绑定 KV 命名空间，无法完成初始化" }, 500);
+        const body = onboardingPageHtml("", url.origin, true);
+        return new Response(method === "HEAD" ? null : body, { status: 200, headers: HTML_HEADERS });
+    }
+
+    const existing = await readOnboardingConfig(env);
+    if (existing || (env && env.ADMIN)) return null;
+
+    if (method === "GET" || method === "HEAD") {
+        const initialPath = ONBOARDING_PATH_PREFIX + onboardingRandomHex(8);
+        const body = onboardingPageHtml(initialPath, url.origin, false);
+        return new Response(method === "HEAD" ? null : body, { status: 200, headers: HTML_HEADERS });
+    }
+    if (method === "POST" && (pathname === "/setup" || pathname === "/setup/")) {
+        return await handleOnboardingSetup(request, env, url, host, ua);
+    }
+    return text("请用 GET", 405);
+}
+/* ==== ONBOARDING_END ==== */
+
+
+/* ==== HIDDEN_ADMIN_START ==== */
+/* 隐藏后台入口（由 scripts/apply-admin-entry.mjs 注入，勿在 _worker.js 里手改）
+ * 默认入口路径：/warp-panel-7f3c9a2e
+ * 可用环境变量 ADMIN_PATH 覆盖（例如 ADMIN_PATH=my-secret-panel，不带前导斜杠也可以）。
+ * 默认的 /、/index.html、/admin、/admin/*、/api、/api/* 一律 404；
+ * /sub 与 /stats 保持公开，订阅与公开统计照常工作。
+ */
+const HIDDEN_ADMIN_DEFAULT_PATH = "warp-panel-7f3c9a2e";
+
+function hiddenAdminBase(env) {
+    let p = env && typeof env.ADMIN_PATH === "string" ? env.ADMIN_PATH.trim() : "";
+    if (!p) p = HIDDEN_ADMIN_DEFAULT_PATH;
+    if (!p.startsWith("/")) p = "/" + p;
+    while (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
+    return p;
+}
+
+/** 把上游管理页里的绝对路径 /api/、/admin/、location.replace("/") 改写到隐藏前缀下。 */
+function hiddenAdminRewrite(s, base) {
+    return String(s)
+        .replace(/(["'`])\/api\//g, `$1${base}/api/`)
+        .replace(/(["'`])\/admin\//g, `$1${base}/admin/`)
+        .replace(/location\.replace\((["'])\/\1\)/g, (_m, q) => `location.replace(${q}${base}${q})`)
+        .replace(/href=(["'])\/\1/g, (_m, q) => `href=${q}${base}${q}`);
+}
+
+async function hiddenAdminLoginPage(env, method, base) {
+    const baseUrl = rawBase(env);
+    try {
+        const r = await fetch(`${baseUrl}/login.html`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+        if (r.ok) {
+            const body = hiddenAdminRewrite(await r.text(), base);
+            return new Response(method === "HEAD" ? null : body, { status: 200, headers: HTML_HEADERS });
+        }
+    } catch { /* 上游不可达 -> 用内置回退页 */ }
+    const fallback = hiddenAdminRewrite(fallbackLoginHtml(), base);
+    return new Response(method === "HEAD" ? null : fallback, { status: 200, headers: HTML_HEADERS });
+}
+
+async function hiddenAdminAsset(env, file, base) {
+    const baseUrl = rawBase(env);
+    if (file === "" || file.endsWith("/")) file += "index.html";
+    if (file.includes("..")) return text("路径非法", 403);
+    let upstream;
+    try {
+        upstream = await fetch(`${baseUrl}/${file}`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+    } catch (e) {
+        return text(`上游请求失败：${errText(e)}`, 502);
+    }
+    if (!upstream.ok) return text(`上游返回 ${upstream.status}`, upstream.status);
+    const ext = file.split(".").pop().toLowerCase();
+    const ct = MIME[ext] || "application/octet-stream";
+    const headers = new Headers();
+    headers.set("content-type", ct);
+    headers.set("cache-control", "public, max-age=300, must-revalidate");
+    if (ct.startsWith("text/") || ct.includes("javascript") || ct.includes("json")) {
+        return new Response(hiddenAdminRewrite(await upstream.text(), base), { status: 200, headers });
+    }
+    return new Response(upstream.body, { status: 200, headers });
+}
+
+/** 返回 Response 则接管；返回 null 交回原路由（仅 /sub 与 /stats）。 */
+async function handleHiddenAdmin(request, env, url, host, ua, method) {
+    const pathname = url.pathname;
+    if (pathname === "/sub" || pathname === "/stats") return null;
+    const base = hiddenAdminBase(env);
+    const isSecret = pathname === base || pathname.startsWith(base + "/");
+    if (!isSecret) {
+        // 隐藏入口之外的旧后台路径一律 404，不暴露登录页 / 接口是否存在
+        if (pathname === "/" || pathname === "/index.html" ||
+            pathname === "/admin" || pathname.startsWith("/admin/") ||
+            pathname === "/api" || pathname.startsWith("/api/")) {
+            return text("Not Found", 404);
+        }
+        return null;
+    }
+    if (!env || !env.ADMIN) return text("Not Found", 404);
+    const rel = pathname.slice(base.length) || "/";
+
+    // 公开统计：面板页面会请求这里（免鉴权，与原 /api/stats 语义一致）
+    if (rel === "/api/stats") {
+        if (method !== "GET" && method !== "HEAD") return text("请用 GET", 405);
+        return await handleStats(env, method, ua);
+    }
+
+    // 入口首页：未登录显示登录页，已登录显示面板
+    if (rel === "/") {
+        if (method !== "GET" && method !== "HEAD") return text("请用 GET", 405);
+        if (requireAuth(request, env, host, ua)) {
+            return await hiddenAdminAsset(env, "index.html", base);
+        }
+        return await hiddenAdminLoginPage(env, method, base);
+    }
+
+    // 登录 / 退出 / 状态等接口（全部挂在隐藏前缀下）
+    if (rel === "/api" || rel.startsWith("/api/")) {
+        if (!env.KV) return json({ ok: false, error: "未绑定 KV 命名空间" }, 500);
+        if (rel === "/api/login") return await handleLogin(request, env, host, ua);
+        if (!requireAuth(request, env, host, ua)) return json({ ok: false, error: "未授权" }, 401);
+        if (rel === "/api/logout") {
+            if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
+            return handleLogout();
+        }
+        if (rel === "/api/status") {
+            if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+            return await handleStatus(env, url, host, ua);
+        }
+        if (rel === "/api/subtoken") {
+            if (method === "GET") return await handleSubToken(env, url, host, ua);
+            if (method === "POST") return await handleSubTokenSet(env, request, url, host, ua);
+            return json({ ok: false, error: "请用 GET 或 POST" }, 405);
+        }
+        if (rel === "/api/subtoken/reset") {
+            if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
+            return await handleSubTokenReset(env, url, host, ua);
+        }
+        if (rel === "/api/reg") {
+            if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
+            return await handleReg(env, request);
+        }
+        if (rel === "/api/keys") {
+            if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+            return await handleKeys(env);
+        }
+        if (rel === "/api/rules") {
+            if (method === "GET") {
+                return json({ ok: true, rules: await loadCustomRules(env) });
+            }
+            if (method === "POST") {
+                let payload = null;
+                try { payload = await request.json(); } catch { payload = null; }
+                if (!payload || !Array.isArray(payload.rules)) {
+                    return json({ ok: false, error: "请求体必须是 { rules: [...] }" }, 400);
+                }
+                const checked = validateCustomRules(payload.rules);
+                if (checked.invalid.length) {
+                    const first = checked.invalid[0];
+                    return json({
+                        ok: false,
+                        error: `第 ${first.index} 条规则不合法：${first.error}`,
+                        invalid: checked.invalid.slice(0, 10),
+                    }, 400);
+                }
+                await env.KV.put(KV_CUSTOM_RULES, JSON.stringify(checked.rules));
+                await appendAuditLog(env, "rules.save", checked.rules.length + " 条规则", requestClientIp(request), ua);
+                return json({ ok: true, rules: checked.rules });
+            }
+            return json({ ok: false, error: "请用 GET 或 POST" }, 405);
+        }
+        if (rel === "/api/ipv6") {
+            if (method === "GET") {
+                return json({ ok: true, enabled: await loadTunnelIpv6(env) });
+            }
+            if (method === "POST") {
+                let payload = null;
+                try { payload = await request.json(); } catch { payload = null; }
+                if (!payload || typeof payload.enabled !== "boolean") {
+                    return json({ ok: false, error: "请求体必须是 { enabled: true | false }" }, 400);
+                }
+                if (!(await saveTunnelIpv6(env, payload.enabled))) {
+                    return json({ ok: false, error: "写入 KV 失败" }, 500);
+                }
+                await appendAuditLog(env, "ipv6.toggle", payload.enabled ? "开启" : "关闭", requestClientIp(request), ua);
+                return json({ ok: true, enabled: payload.enabled });
+            }
+            return json({ ok: false, error: "请用 GET 或 POST" }, 405);
+        }
+
+        if (rel === "/api/nodes") {
+            return await handleNodeOptions(env, request, method);
+        }
+        if (rel === "/api/logs") {
+            if (method === "GET") return await handleAccessLogs(env);
+            if (method === "DELETE") {
+                await appendAuditLog(env, "logs.clear", "清空访问日志", requestClientIp(request), ua);
+                return await handleClearAccessLogs(env);
+            }
+            return json({ ok: false, error: "请用 GET 或 DELETE" }, 405);
+        }
+        if (rel === "/api/privacy") {
+            if (method === "POST") await appendAuditLog(env, "privacy.save", "更新日志隐私设置", requestClientIp(request), ua);
+            return await handlePrivacy(env, request, method);
+        }
+        if (rel === "/api/audit") {
+            if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+            return await handleAuditLogs(env);
+        }
+        if (rel === "/api/diag") {
+            if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+            return await handleDiag(env, url, host, ua, request);
+        }
+        if (rel === "/api/subs") {
+            return await handleSubs(env, request, url, host, ua, method);
+        }
+        return json({ ok: false, error: "未知接口" }, 404);
+    }
+
+    // 管理页静态资源（也要鉴权）
+    if (rel === "/admin") {
+        if (!requireAuth(request, env, host, ua)) return text("未授权", 401);
+        return new Response(null, { status: 301, headers: { location: base + "/admin/" } });
+    }
+    if (rel.startsWith("/admin/")) {
+        if (!requireAuth(request, env, host, ua)) {
+            const accept = request.headers.get("accept") || "";
+            if (accept.includes("text/html")) {
+                return new Response(null, { status: 302, headers: { location: base, "cache-control": "no-store" } });
+            }
+            return text("未授权", 401);
+        }
+        return await hiddenAdminAsset(env, rel.slice("/admin/".length), base);
+    }
+    return text("Not Found", 404);
+}
+
+/* ------------------------- 自定义订阅 token（固定链接） ------------------------- */
+/* POST /api/subtoken { token }：把主订阅链接固定成 /sub?token=<自定义值>。
+ * 只换 token：旧 token 的链接立即 404；WARP 凭证（warp:wg:v1 / warp:masque:v1）保持不动，
+ * 已导入客户端的节点仍可继续使用（与「重置订阅链接」不同——重置会同时轮换并注销旧设备）。
+ * 校验：6–64 个字符，仅字母 / 数字 / - / _；不能与任何附加订阅的 token 冲突。 */
+
+const SUB_TOKEN_MIN_LEN = 6;
+const SUB_TOKEN_MAX_LEN = 64;
+const SUB_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function normalizeCustomSubToken(raw) {
+    const token = typeof raw === "string" ? raw.trim() : "";
+    if (!token) return { error: "token 不能为空" };
+    if (token.length < SUB_TOKEN_MIN_LEN || token.length > SUB_TOKEN_MAX_LEN) {
+        return { error: `token 长度需在 ${SUB_TOKEN_MIN_LEN}–${SUB_TOKEN_MAX_LEN} 个字符之间（当前 ${token.length} 个）` };
+    }
+    if (!SUB_TOKEN_PATTERN.test(token)) {
+        return { error: "token 只能包含字母、数字、- 和 _" };
+    }
+    return { token };
+}
+
+async function handleSubTokenSet(env, request, url, host, ua) {
+    let payload = null;
+    try { payload = await request.json(); } catch { payload = null; }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return json({ ok: false, error: "请求体必须是 { token: \"…\" }" }, 400);
+    }
+    const norm = normalizeCustomSubToken(payload.token);
+    if (norm.error) return json({ ok: false, error: norm.error }, 400);
+    const token = norm.token;
+
+    // 主订阅在 matchSubscription 里优先匹配：若与某条附加订阅同值，那条附加订阅会永远匹配不到
+    const extras = await readExtraSubs(env);
+    if (extras.some((it) => it && it.token === token)) {
+        return json({ ok: false, error: "该 token 已被一条附加订阅占用，请换一个" }, 409);
+    }
+
+    const previous = await readSubTokenRecord(env);
+    const changed = previous.token !== token;
+    if (changed) {
+        if (!(await kvPutJson(env, KV_SUB_TOKEN, { token, ts: Date.now() }))) {
+            return json({ ok: false, error: "写入 KV 失败" }, 500);
+        }
+        await appendAuditLog(env, "subtoken.set", "固定主订阅 token：" + maskToken(token), requestClientIp(request), ua);
+    }
+    return json({
+        ok: true,
+        token,
+        subUrl: `${url.origin}/sub?token=${token}&interval=24`,
+        changed,
+    });
+}
+
+/* ------------------------- 多订阅（附加订阅 token） ------------------------- */
+/* 存储：KV key "sub:extras:v1" → 数组 [{ token, name, createdAt, expiresAt, pulls, lastPullAt, wg, masque, revokedAt }]
+ * 主订阅 token 仍由 auth:subToken 管理（面板「重置订阅链接」只换主 token）；
+ * 附加订阅的 token 默认是 32 位十六进制随机值；创建时可用 `token` 字段指定，之后可用 PATCH `newToken` 改成
+ * 6–64 位自定义值（字母 / 数字 / - / _，不能与主订阅或其它附加订阅重复）。/sub?token=<附加 token> 与主 token 等价可用。
+ * expiresAt：失效时间（毫秒时间戳；0 表示永久有效）；过期后 /sub 返回 404，面板仍可见并可改期/撤销。
+ * wg / masque：该条附加订阅自己的 WARP 设备凭证（创建时注册）；过期或撤销时注销设备，
+ * 已导入客户端的节点随之失效。老记录没有这两项时退回全局凭证（warp:wg:v1 / warp:masque:v1）。 */
+
+const KV_EXTRA_SUBS = "sub:extras:v1";
+const EXTRA_SUBS_MAX = 20;
+const EXTRA_SUB_NAME_MAX = 24;
+const EXTRA_SUB_PULL_THROTTLE_MS = 60000;
+const EXTRA_SUB_MAX_EXPIRE_DAYS = 3650;
+/* 主订阅有效期：独立 KV 保存 { expiresAt, updatedAt }，0 表示永久有效。
+ * 不复用 auth:subToken，因为「重置订阅链接」与「固定 token」都会重写那条记录，
+ * 单独放一个 key 可让有效期跨 token 重置保留，且只需改这一处。 */
+const KV_MAIN_SUB_EXPIRY = "sub:mainExpiry:v1";
+/* 重新初始化 / 重置链接时被替换、但注销失败的设备进这个队列，由 cron / 面板加载重试注销。 */
+const KV_REVOKE_QUEUE = "warp:revokePending:v1";
+/* 主订阅拉取统计：独立 KV 保存 { pulls, lastPullAt, lastPullIp, updatedAt }，跨 token 重置保留。 */
+const KV_MAIN_SUB_STATS = "sub:mainStats:v1";
+/* 访问日志：最近 100 条拉取 / 登录记录，新的在前。 */
+const KV_ACCESS_LOG = "warp:accessLog:v1";
+const ACCESS_LOG_MAX = 100;
+const PULL_LOG_THROTTLE_MS = 10 * 60 * 1000;   // 同订阅 + 同 IP 10 分钟内只记一条拉取日志
+const LOGIN_FAIL_LOG_THROTTLE_MS = 10 * 60 * 1000;   // 同 IP 登录失败 10 分钟内只记一条日志（省 KV put）
+const CRON_RECORD_MIN_INTERVAL_MS = 30 * 60 * 1000;  // cron 每分钟触发，但 KV 记录最多每 30 分钟写一次
+const MULTI_IP_WINDOW_MS = 10 * 60 * 1000;     // 同订阅 10 分钟内出现多个 IP → 标记疑似分享
+/* 访问统计（按天聚合，保留最近 7 天）：{ days: { "YYYY-MM-DD": { pulls, loginOk, loginFail, ips: [...] } } } */
+const KV_ACCESS_STATS = "warp:accessStats:v1";
+const ACCESS_STATS_DAYS = 7;
+const ACCESS_STATS_IP_MAX = 200;
+/* 日志隐私设置：{ maskIp, retainDays }（retainDays 1–30，默认 7）。 */
+const KV_PRIVACY = "warp:privacy:v1";
+const PRIVACY_RETAIN_MIN = 1;
+const PRIVACY_RETAIN_MAX = 30;
+const PRIVACY_RETAIN_DEFAULT = 7;
+/* 操作审计：敏感操作记录，最近 100 条。 */
+const KV_AUDIT_LOG = "warp:audit:v1";
+const AUDIT_LOG_MAX = 100;
+/* 定时任务最近一次执行时间：{ at }。 */
+const KV_CRON_LAST = "warp:cron:v1";
+/* 诊断页显示的 Worker 逻辑版本号（改功能时同步 README 的更新记录）。 */
+const WORKER_VERSION = "1.1.0";
+
+async function readMainSubExpiry(env) {
+    const raw = await kvJson(env, KV_MAIN_SUB_EXPIRY);
+    const at = raw && Number.isFinite(raw.expiresAt) && raw.expiresAt > 0 ? Math.floor(raw.expiresAt) : 0;
+    return at;
+}
+
+async function writeMainSubExpiry(env, expiresAt) {
+    return await kvPutJson(env, KV_MAIN_SUB_EXPIRY, {
+        expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? Math.floor(expiresAt) : 0,
+        updatedAt: Date.now(),
+    });
+}
+
+function isMainSubExpired(expiresAt, now = Date.now()) {
+    return !!(Number.isFinite(expiresAt) && expiresAt > 0 && now >= expiresAt);
+}
+
+function mainSubView(url, token, expiresAt, now = Date.now()) {
+    return {
+        token,
+        subUrl: `${url.origin}/sub?token=${token}&interval=24`,
+        expiresAt: expiresAt > 0 ? expiresAt : 0,
+        expired: isMainSubExpired(expiresAt, now),
+    };
+}
+
+async function readMainSubStats(env) {
+    const raw = await kvJson(env, KV_MAIN_SUB_STATS);
+    return {
+        pulls: raw && Number.isFinite(raw.pulls) && raw.pulls > 0 ? Math.floor(raw.pulls) : 0,
+        lastPullAt: raw && Number.isFinite(raw.lastPullAt) && raw.lastPullAt > 0 ? Math.floor(raw.lastPullAt) : 0,
+        lastPullIp: raw && typeof raw.lastPullIp === "string" ? raw.lastPullIp : "",
+    };
+}
+
+/** 主订阅面板视图：并入拉取统计（次数 / 最近拉取时间 / 最近来源 IP）。 */
+function mainSubViewWithStats(url, token, expiresAt, stats, now = Date.now()) {
+    const base = mainSubView(url, token, expiresAt, now);
+    const st = stats || {};
+    base.pulls = Number.isFinite(st.pulls) && st.pulls > 0 ? Math.floor(st.pulls) : 0;
+    base.lastPullAt = Number.isFinite(st.lastPullAt) && st.lastPullAt > 0 ? Math.floor(st.lastPullAt) : 0;
+    base.lastPullIp = typeof st.lastPullIp === "string" ? st.lastPullIp : "";
+    return base;
+}
+
+/** 当天日期键（UTC，YYYY-MM-DD）。 */
+function accessDayKey(ts) {
+    return new Date(ts === undefined ? Date.now() : ts).toISOString().slice(0, 10);
+}
+
+/** 从 User-Agent 粗略识别客户端类型（仅用于日志展示）。 */
+function detectClient(ua) {
+    const s = String(ua || "").toLowerCase();
+    if (!s) return "未知";
+    if (s.includes("shadowrocket")) return "Shadowrocket";
+    if (s.includes("clash") || s.includes("mihomo") || s.includes("stash") || s.includes("verge")) return "Clash";
+    if (s.includes("v2rayn") || s.includes("v2ray")) return "v2rayN";
+    if (s.includes("sing-box") || s.includes("singbox")) return "sing-box";
+    if (s.includes("surge")) return "Surge";
+    if (s.includes("mozilla") || s.includes("chrome") || s.includes("safari") || s.includes("edg/")) return "浏览器";
+    if (s.includes("curl")) return "curl";
+    if (s.includes("okhttp") || s.includes("go-http-client") || s.includes("python")) return "脚本";
+    return "其他";
+}
+
+/** IP 脱敏：IPv4 保留前两段，IPv6 保留前两组，其余用 * 代替。 */
+function maskIpAddress(ip) {
+    const s = String(ip || "").trim();
+    if (!s) return "";
+    if (s.includes(":")) {
+        const parts = s.split(":");
+        return parts.slice(0, 2).join(":") + "::*";
+    }
+    const parts = s.split(".");
+    if (parts.length === 4) return parts[0] + "." + parts[1] + ".*.*";
+    return s;
+}
+
+function normalizePrivacy(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    let retainDays = Number.isFinite(src.retainDays) ? Math.floor(src.retainDays) : PRIVACY_RETAIN_DEFAULT;
+    if (retainDays < PRIVACY_RETAIN_MIN) retainDays = PRIVACY_RETAIN_MIN;
+    if (retainDays > PRIVACY_RETAIN_MAX) retainDays = PRIVACY_RETAIN_MAX;
+    return { maskIp: src.maskIp === true, retainDays };
+}
+
+async function readPrivacy(env) {
+    try {
+        return normalizePrivacy(await kvJson(env, KV_PRIVACY));
+    } catch {
+        return normalizePrivacy(null);
+    }
+}
+
+async function readAccessStats(env) {
+    try {
+        const raw = await kvJson(env, KV_ACCESS_STATS);
+        const days = raw && raw.days && typeof raw.days === "object" ? raw.days : {};
+        return { days };
+    } catch {
+        return { days: {} };
+    }
+}
+
+/** 把一条已记录的日志并入按天统计（只保留最近 ACCESS_STATS_DAYS 天）。 */
+async function updateAccessStats(env, rec) {
+    try {
+        const stats = await readAccessStats(env);
+        const key = accessDayKey(rec.at || Date.now());
+        const day = stats.days[key] && typeof stats.days[key] === "object" ? stats.days[key] : {};
+        const next = {
+            pulls: Number.isFinite(day.pulls) ? day.pulls : 0,
+            loginOk: Number.isFinite(day.loginOk) ? day.loginOk : 0,
+            loginFail: Number.isFinite(day.loginFail) ? day.loginFail : 0,
+            ips: Array.isArray(day.ips) ? day.ips.slice(0, ACCESS_STATS_IP_MAX) : [],
+        };
+        if (rec.type === "pull") {
+            next.pulls += 1;
+            if (rec.ip && !next.ips.includes(rec.ip)) {
+                if (next.ips.length >= ACCESS_STATS_IP_MAX) next.ips.shift();
+                next.ips.push(rec.ip);
+            }
+        } else if (rec.type === "login") {
+            if (rec.ok === false) next.loginFail += 1;
+            else next.loginOk += 1;
+        }
+        stats.days[key] = next;
+        const keys = Object.keys(stats.days).sort();
+        while (keys.length > ACCESS_STATS_DAYS) delete stats.days[keys.shift()];
+        return await kvPutJson(env, KV_ACCESS_STATS, stats);
+    } catch {
+        return false;
+    }
+}
+
+/** 追加一条访问日志（拉取 / 登录），只保留最近 ACCESS_LOG_MAX 条；失败不抛错。
+ *  - 拉取：同订阅 token + 同 IP 10 分钟内只记一条（降低 KV 写次数）；
+ *  - 同订阅 10 分钟内出现其它 IP：给新条目打 multiIp 标记（疑似分享）；
+ *  - 隐私设置开启时对 IP 脱敏；超过保留天数的旧日志在写入时清掉。 */
+async function appendAccessLog(env, entry) {
+    if (!env || !env.KV) return false;
+    try {
+        const now = Date.now();
+        const privacy = await readPrivacy(env);
+        const raw = await kvJson(env, KV_ACCESS_LOG);
+        let logs = Array.isArray(raw) ? raw.filter((l) => l && typeof l === "object") : [];
+        const retainMs = privacy.retainDays * 86400000;
+        logs = logs.filter((l) => !l.at || now - l.at <= retainMs);
+        const rec = Object.assign({ at: now }, entry || {});
+        if (rec.ua) rec.ua = String(rec.ua).slice(0, 160);
+        if (!rec.client) rec.client = detectClient(rec.ua);
+        const rawIp = typeof rec.ip === "string" ? rec.ip.trim() : "";
+        // 登录失败日志：同一 IP 10 分钟内只记一条，避免口令爆破把免费 KV 的每日写额度刷光
+        if (rec.type === "login" && rec.ok === false) {
+            const failIp = privacy.maskIp ? maskIpAddress(rawIp) : rawIp;
+            if (logs.some((l) => l.type === "login" && l.ok === false && (l.ip || "") === failIp && now - (l.at || 0) <= LOGIN_FAIL_LOG_THROTTLE_MS)) return false;
+        }
+        if (rec.type === "pull" && rec.token) {
+            const cmpIp = privacy.maskIp ? maskIpAddress(rawIp) : rawIp;
+            const recent = logs.filter((l) => l.type === "pull" && l.token === rec.token && now - (l.at || 0) <= PULL_LOG_THROTTLE_MS);
+            if (recent.some((l) => (l.ip || "") === cmpIp)) return false;
+            if (rawIp && logs.some((l) => l.type === "pull" && l.token === rec.token && now - (l.at || 0) <= MULTI_IP_WINDOW_MS && l.ip && l.ip !== cmpIp)) {
+                rec.multiIp = true;
+            }
+        }
+        if (privacy.maskIp && rawIp) rec.ip = maskIpAddress(rawIp);
+        logs.unshift(rec);
+        if (logs.length > ACCESS_LOG_MAX) logs.length = ACCESS_LOG_MAX;
+        const wrote = await kvPutJson(env, KV_ACCESS_LOG, logs);
+        if (wrote) await updateAccessStats(env, rec);
+        return wrote;
+    } catch {
+        return false;
+    }
+}
+
+/** 访问日志 + 统计视图：最近日志、今日 / 7 日统计、活跃订阅数。 */
+async function handleAccessLogs(env) {
+    const raw = await kvJson(env, KV_ACCESS_LOG);
+    const logs = Array.isArray(raw) ? raw.slice(0, ACCESS_LOG_MAX) : [];
+    const stats = await readAccessStats(env);
+    const days = [];
+    for (let i = ACCESS_STATS_DAYS - 1; i >= 0; i--) {
+        const key = accessDayKey(Date.now() - i * 86400000);
+        const d = stats.days[key] && typeof stats.days[key] === "object" ? stats.days[key] : {};
+        days.push({
+            date: key,
+            pulls: Number.isFinite(d.pulls) ? d.pulls : 0,
+            loginOk: Number.isFinite(d.loginOk) ? d.loginOk : 0,
+            loginFail: Number.isFinite(d.loginFail) ? d.loginFail : 0,
+            uniqueIps: Array.isArray(d.ips) ? d.ips.length : 0,
+        });
+    }
+    const todayStats = days[days.length - 1];
+    let activeSubs = 0;
+    let totalExtras = 0;
+    try {
+        const mainToken = await readSubToken(env);
+        const mainExpiresAt = await readMainSubExpiry(env);
+        if (mainToken && !isMainSubExpired(mainExpiresAt)) activeSubs += 1;
+        const list = await readExtraSubs(env);
+        totalExtras = list.length;
+        const now = Date.now();
+        activeSubs += list.filter((it) => !it.revokedAt && !isExtraSubExpired(it, now)).length;
+    } catch { /* 统计失败不影响日志返回 */ }
+    return json({
+        ok: true,
+        logs,
+        max: ACCESS_LOG_MAX,
+        stats: {
+            today: {
+                date: todayStats.date,
+                pulls: todayStats.pulls,
+                uniqueIps: todayStats.uniqueIps,
+                loginOk: todayStats.loginOk,
+                loginFail: todayStats.loginFail,
+            },
+            days,
+            activeSubs,
+            totalExtras,
+            version: WORKER_VERSION,
+        },
+    });
+}
+
+async function handleClearAccessLogs(env) {
+    const wrote = await kvPutJson(env, KV_ACCESS_LOG, []);
+    if (!wrote) return json({ ok: false, error: "写入 KV 失败" }, 500);
+    return json({ ok: true, logs: [], max: ACCESS_LOG_MAX });
+}
+
+/* ---- 隐私设置（IP 脱敏 / 日志保留天数） ---- */
+async function handlePrivacy(env, request, method) {
+    if (method === "GET") {
+        return json(Object.assign({ ok: true }, await readPrivacy(env)));
+    }
+    if (method !== "POST") return json({ ok: false, error: "请用 GET 或 POST" }, 405);
+    let payload = null;
+    try { payload = await request.json(); } catch { payload = null; }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return json({ ok: false, error: "请求体必须是 { maskIp, retainDays }" }, 400);
+    }
+    const cur = await readPrivacy(env);
+    if (payload.retainDays !== undefined) {
+        const days = Number(payload.retainDays);
+        if (!Number.isFinite(days) || days < PRIVACY_RETAIN_MIN || days > PRIVACY_RETAIN_MAX) {
+            return json({ ok: false, error: `日志保留天数需在 ${PRIVACY_RETAIN_MIN}–${PRIVACY_RETAIN_MAX} 之间` }, 400);
+        }
+    }
+    if (payload.maskIp !== undefined && typeof payload.maskIp !== "boolean") {
+        return json({ ok: false, error: "maskIp 必须是 true 或 false" }, 400);
+    }
+    const next = normalizePrivacy({
+        maskIp: payload.maskIp === undefined ? cur.maskIp : payload.maskIp,
+        retainDays: payload.retainDays === undefined ? cur.retainDays : Number(payload.retainDays),
+    });
+    if (!(await kvPutJson(env, KV_PRIVACY, next))) return json({ ok: false, error: "写入 KV 失败" }, 500);
+    return json(Object.assign({ ok: true }, next));
+}
+
+/* ---- 操作审计（敏感操作记录） ---- */
+async function appendAuditLog(env, action, detail, ip, ua) {
+    if (!env || !env.KV) return false;
+    try {
+        const raw = await kvJson(env, KV_AUDIT_LOG);
+        const logs = Array.isArray(raw) ? raw : [];
+        logs.unshift({
+            at: Date.now(),
+            action: String(action || "").slice(0, 64),
+            detail: String(detail || "").slice(0, 200),
+            ip: typeof ip === "string" ? ip : "",
+            ua: typeof ua === "string" ? String(ua).slice(0, 160) : "",
+        });
+        if (logs.length > AUDIT_LOG_MAX) logs.length = AUDIT_LOG_MAX;
+        return await kvPutJson(env, KV_AUDIT_LOG, logs);
+    } catch {
+        return false;
+    }
+}
+
+async function handleAuditLogs(env) {
+    const raw = await kvJson(env, KV_AUDIT_LOG);
+    const logs = Array.isArray(raw) ? raw.slice(0, AUDIT_LOG_MAX) : [];
+    return json({ ok: true, logs, max: AUDIT_LOG_MAX });
+}
+
+/** 定时任务（cron）每次触发时记下时间，供诊断页判断定时清理是否在跑。 */
+async function recordCronRun(env) {
+    if (!env || !env.KV) return false;
+    try {
+        // KV 免费套餐每天只有 1000 次 put：cron 每分钟触发，但最多每 30 分钟写一次（约 48 次/天）；
+        // 诊断页只看「48 小时内有没有跑过」，30 分钟粒度足够。
+        const prev = await kvJson(env, KV_CRON_LAST);
+        const now = Date.now();
+        const last = prev && Number.isFinite(prev.at) ? prev.at : 0;
+        if (last > 0 && now - last < CRON_RECORD_MIN_INTERVAL_MS) return true;
+        return await kvPutJson(env, KV_CRON_LAST, { at: now });
+    } catch {
+        return false;
+    }
+}
+
+/** 系统自检：KV / 管理员口令 / 主订阅 token / WARP 凭证 / 定时任务 / 待注销队列；?net=1 追加注册 API 连通性。 */
+async function handleDiag(env, url, host, ua, request) {
+    const now = Date.now();
+    const checks = [];
+    const kvOk = !!(env && env.KV);
+    checks.push({ key: "kv", name: "KV 绑定", ok: kvOk, detail: kvOk ? "已绑定" : "未绑定 KV 命名空间" });
+    const adminOk = !!(env && env.ADMIN);
+    checks.push({ key: "admin", name: "管理员口令", ok: adminOk, detail: adminOk ? "已配置" : "未配置" });
+    let mainToken = "";
+    try { mainToken = await ensureSubToken(env, host, ua); } catch { mainToken = ""; }
+    checks.push({ key: "token", name: "主订阅 token", ok: !!mainToken, detail: mainToken ? maskToken(mainToken) : "未初始化" });
+    let wg = null, masque = null;
+    try { wg = await kvJson(env, KV_WG); masque = await kvJson(env, KV_MASQUE); } catch { wg = null; masque = null; }
+    checks.push({
+        key: "creds",
+        name: "WARP 凭证",
+        ok: !!(wg && masque),
+        detail: (wg ? "WireGuard 已就绪" : "WireGuard 缺失") + " / " + (masque ? "MASQUE 已就绪" : "MASQUE 缺失"),
+    });
+    let cronAt = 0;
+    try {
+        const c = await kvJson(env, KV_CRON_LAST);
+        cronAt = c && Number.isFinite(c.at) ? c.at : 0;
+    } catch { cronAt = 0; }
+    checks.push({
+        key: "cron",
+        name: "定时任务",
+        ok: cronAt > 0 && now - cronAt <= 48 * 3600 * 1000,
+        detail: cronAt > 0 ? ("最近执行 " + new Date(cronAt).toISOString().replace("T", " ").slice(0, 19) + " UTC") : "尚无执行记录（cron 触发一次后显示）",
+    });
+    let extras = [];
+    try { extras = await readExtraSubs(env); } catch { extras = []; }
+    const pendingRevoke = extras.filter((it) => it.revokePending).length;
+    checks.push({
+        key: "revoke",
+        name: "待注销设备",
+        ok: pendingRevoke === 0,
+        detail: pendingRevoke ? (pendingRevoke + " 条订阅等待注销重试") : "无",
+    });
+    if (url && url.searchParams.get("net") === "1") {
+        let netOk = false, netDetail = "";
+        try {
+            const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+            const res = await fetch("https://api.cloudflareclient.com/v0i1909051800/reg", ctrl ? { signal: ctrl.signal } : {});
+            if (timer) clearTimeout(timer);
+            netOk = res.status < 500;
+            netDetail = "HTTP " + res.status;
+        } catch (e) {
+            netDetail = errText(e);
+        }
+        checks.push({ key: "net", name: "注册 API 连通性", ok: netOk, detail: netDetail });
+    }
+    const allOk = checks.every((c) => c.ok);
+    return json({
+        ok: true,
+        healthy: allOk,
+        version: WORKER_VERSION,
+        now,
+        cronLastRun: cronAt,
+        checks,
+    });
+}
+
+function isExtraSubExpired(it, now = Date.now()) {
+    return !!(it && it.expiresAt > 0 && now >= it.expiresAt);
+}
+
+/** 解析失效时间参数：expiresAt（毫秒时间戳，0=永久）优先，否则 expiresInDays（0..3650，0=永久）。 */
+function parseSubExpiry(payload, now = Date.now()) {
+    if (!payload || typeof payload !== "object") return { ok: true, provided: false, expiresAt: 0 };
+    const rawAt = payload.expiresAt;
+    const rawDays = payload.expiresInDays;
+    const hasAt = rawAt !== undefined && rawAt !== null && rawAt !== "";
+    const hasDays = rawDays !== undefined && rawDays !== null && rawDays !== "";
+    if (!hasAt && !hasDays) return { ok: true, provided: false, expiresAt: 0 };
+    let at = 0;
+    if (hasAt) {
+        at = Number(rawAt);
+        if (!Number.isFinite(at) || at < 0) return { ok: false, error: "失效时间格式不正确" };
+        at = Math.floor(at);
+    } else {
+        const days = Number(rawDays);
+        if (!Number.isFinite(days) || days < 0 || days > EXTRA_SUB_MAX_EXPIRE_DAYS) {
+            return { ok: false, error: `有效天数需在 0–${EXTRA_SUB_MAX_EXPIRE_DAYS} 之间（0 表示永久）` };
+        }
+        at = days > 0 ? now + Math.round(days * 86400000) : 0;
+    }
+    if (at > 0) {
+        if (at <= now) return { ok: false, error: "失效时间必须晚于当前时间" };
+        if (at > now + EXTRA_SUB_MAX_EXPIRE_DAYS * 86400000) return { ok: false, error: `有效期最长 ${EXTRA_SUB_MAX_EXPIRE_DAYS} 天` };
+    }
+    return { ok: true, provided: true, expiresAt: at };
+}
+
+function normalizeSubName(name) {
+    let s = String(name === null || name === undefined ? "" : name)
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    if (s.length > EXTRA_SUB_NAME_MAX) s = s.slice(0, EXTRA_SUB_NAME_MAX);
+    return s || "未命名订阅";
+}
+
+/** 订阅标签（可选，用于分组显示）：去控制字符、压缩空白、≤24 字；空串表示无标签。 */
+function normalizeSubTag(tag) {
+    let s = String(tag === null || tag === undefined ? "" : tag)
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    if (s.length > EXTRA_SUB_NAME_MAX) s = s.slice(0, EXTRA_SUB_NAME_MAX);
+    return s;
+}
+
+/** 附加订阅的节点类型覆盖：数组、元素都在 NODE_CATEGORIES 内且至少保留一类；不合法返回 { error }。 */
+function parseSubNodeExclude(raw) {
+    if (!Array.isArray(raw)) return { error: "nodeExclude 必须是数组" };
+    const out = [];
+    for (const x of raw) {
+        if (!NODE_CATEGORIES.includes(x)) return { error: `未知的节点类型：${String(x)}` };
+        if (!out.includes(x)) out.push(x);
+    }
+    if (!PROTOCOL_ORDER.some((p) => !out.includes(p))) {
+        return { error: "至少保留一类 WARP 节点（AmneziaWG / MASQUE_H2 / MASQUE_H3）" };
+    }
+    return { exclude: out };
+}
+
+function normalizeSubNodeExclude(raw) {
+    if (!Array.isArray(raw)) return [];
+    const parsed = parseSubNodeExclude(raw);
+    return parsed.error ? [] : parsed.exclude;
+}
+
+/** 某条订阅实际生效的节点排除列表：附加订阅自带覆盖时优先，否则用全局「节点下发」配置。 */
+function effectiveNodeExclude(subMatch, nodeOptions) {
+    const base = nodeOptions && Array.isArray(nodeOptions.exclude) ? nodeOptions.exclude : [];
+    const own = subMatch && subMatch.kind === "extra" && Array.isArray(subMatch.nodeExclude) && subMatch.nodeExclude.length
+        ? subMatch.nodeExclude
+        : null;
+    if (own && PROTOCOL_ORDER.some((p) => !own.includes(p))) return own;
+    return base;
+}
+
+function isExtraSubToken(t) {
+    return typeof t === "string" && t.length >= SUB_TOKEN_MIN_LEN && t.length <= SUB_TOKEN_MAX_LEN && SUB_TOKEN_PATTERN.test(t);
+}
+
+// 主订阅与附加订阅共用 /sub?token= 命名空间：互相冲突的 token 会让其中一条永远匹配不到
+async function extraSubTokenConflict(env, list, token, exceptIdx) {
+    const main = await readSubToken(env);
+    if (main && safeEqual(token, main)) return "该 token 已被主订阅占用，请换一个";
+    if (list.some((it, i) => i !== exceptIdx && safeEqual(it.token, token))) {
+        return "该 token 已被另一条附加订阅占用，请换一个";
+    }
+    return "";
+}
+
+async function readExtraSubs(env) {
+    const raw = await kvJson(env, KV_EXTRA_SUBS);
+    const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.list) ? raw.list : []);
+    const out = [];
+    for (const it of arr) {
+        if (!it || typeof it !== "object" || !isExtraSubToken(it.token)) continue;
+        out.push({
+            token: it.token,
+            name: normalizeSubName(it.name),
+            tag: normalizeSubTag(it.tag),
+            nodeExclude: normalizeSubNodeExclude(it.nodeExclude),
+            createdAt: Number.isFinite(it.createdAt) && it.createdAt > 0 ? it.createdAt : 0,
+            expiresAt: Number.isFinite(it.expiresAt) && it.expiresAt > 0 ? Math.floor(it.expiresAt) : 0,
+            pulls: Number.isFinite(it.pulls) && it.pulls > 0 ? Math.floor(it.pulls) : 0,
+            lastPullAt: Number.isFinite(it.lastPullAt) && it.lastPullAt > 0 ? it.lastPullAt : 0,
+            lastPullIp: typeof it.lastPullIp === "string" ? it.lastPullIp : "",
+            wg: it.wg && typeof it.wg === "object" ? it.wg : null,
+            masque: it.masque && typeof it.masque === "object" ? it.masque : null,
+            revokedAt: Number.isFinite(it.revokedAt) && it.revokedAt > 0 ? Math.floor(it.revokedAt) : 0,
+            revokePending: !!it.revokePending,
+        });
+    }
+    return out;
+}
+
+async function writeExtraSubs(env, list) {
+    return await kvPutJson(env, KV_EXTRA_SUBS, list);
+}
+
+function newExtraSubToken() {
+    const buf = new Uint8Array(16);
+    crypto.getRandomValues(buf);
+    let out = "";
+    for (let i = 0; i < buf.length; i++) out += buf[i].toString(16).padStart(2, "0");
+    return out;
+}
+
+function extraSubView(url, it, now = Date.now()) {
+    const expiresAt = Number.isFinite(it.expiresAt) && it.expiresAt > 0 ? Math.floor(it.expiresAt) : 0;
+    return {
+        token: it.token,
+        name: it.name,
+        tag: it.tag || "",
+        subUrl: `${url.origin}/sub?token=${it.token}&interval=24`,
+        createdAt: it.createdAt,
+        expiresAt,
+        expired: expiresAt > 0 && now >= expiresAt,
+        pulls: it.pulls,
+        lastPullAt: it.lastPullAt,
+        lastPullIp: it.lastPullIp || "",
+        ownCreds: !!(it.wg && it.masque),
+        revoked: !!it.revokedAt,
+        nodeExclude: Array.isArray(it.nodeExclude) ? it.nodeExclude.slice() : [],
+    };
+}
+
+/** /sub 校验：先比主订阅 token，再比附加订阅 token（已过期的附加订阅视为不存在）；都不匹配返回 null。 */
+/** 有 ctx 时把收尾工作（访问日志 / 拉取统计）放进 waitUntil，不阻塞响应；无 ctx（测试）时原样等待。 */
+function runInBackground(ctx, promise) {
+    if (ctx && typeof ctx.waitUntil === "function") {
+        try {
+            ctx.waitUntil(Promise.resolve(promise).catch(() => {}));
+            return;
+        } catch { /* waitUntil 不可用时回退为等待 */ }
+    }
+    return promise;
+}
+
+async function matchSubscription(env, token) {
+    if (!env || !env.KV || typeof token !== "string" || !token) return null;
+    // 三个 KV 读互不依赖，合并为一轮并行，省一次 /sub 往返
+    const [main, list, mainExpiresAt] = await Promise.all([
+        readSubToken(env),
+        readExtraSubs(env),
+        readMainSubExpiry(env),
+    ]);
+    if (main && safeEqual(token, main)) {
+        if (isMainSubExpired(mainExpiresAt)) return null;
+        return { kind: "main", token: main };
+    }
+    const now = Date.now();
+    for (const it of list) {
+        if (safeEqual(token, it.token)) {
+            if (isExtraSubExpired(it, now) || it.revokedAt) return null;
+            return {
+                kind: "extra",
+                token: it.token,
+                name: it.name,
+                tag: it.tag || "",
+                nodeExclude: Array.isArray(it.nodeExclude) ? it.nodeExclude : [],
+                wg: it.wg || null,
+                masque: it.masque || null,
+            };
+        }
+    }
+    return null;
+}
+
+/** 附加订阅被拉取时计数：同一 token 60 秒内只写一次 KV，避免免费额度被刷爆。 */
+async function recordExtraSubPull(env, token) {
+    const list = await readExtraSubs(env);
+    const now = Date.now();
+    let changed = false;
+    for (const it of list) {
+        if (safeEqual(token, it.token) && !isExtraSubExpired(it, now) && now - it.lastPullAt >= EXTRA_SUB_PULL_THROTTLE_MS) {
+            it.pulls += 1;
+            it.lastPullAt = now;
+            changed = true;
+        }
+    }
+    if (changed) await writeExtraSubs(env, list);
+}
+
+/**
+ * /sub 拉取记录：每次拉取都记访问日志（订阅 / IP）；来源 IP 变了立刻更新；
+ * 拉取次数与最近拉取时间按 60 秒节流写 KV（主订阅存 sub:mainStats:v1，附加订阅存各自记录）。
+ */
+async function recordSubPull(env, subMatch, ip, ua) {
+    if (!env || !subMatch) return;
+    const now = Date.now();
+    const clientIp = typeof ip === "string" ? ip : "";
+    const isMain = subMatch.kind === "main";
+    const maskedToken = typeof maskToken === "function" ? maskToken(subMatch.token) : "";
+    await appendAccessLog(env, {
+        type: "pull",
+        sub: isMain ? "main" : "extra",
+        name: isMain ? "主订阅" : (subMatch.name || "未命名订阅"),
+        token: maskedToken,
+        ua: typeof ua === "string" ? ua : "",
+        ok: true,
+        ip: clientIp,
+    });
+    if (isMain) {
+        const stats = await readMainSubStats(env);
+        const countIt = now - stats.lastPullAt >= EXTRA_SUB_PULL_THROTTLE_MS;
+        if (countIt || (clientIp && clientIp !== stats.lastPullIp)) {
+            await kvPutJson(env, KV_MAIN_SUB_STATS, {
+                pulls: countIt ? stats.pulls + 1 : stats.pulls,
+                lastPullAt: countIt ? now : stats.lastPullAt,
+                lastPullIp: clientIp || stats.lastPullIp,
+                updatedAt: now,
+            });
+        }
+        return;
+    }
+    const list = await readExtraSubs(env);
+    let changed = false;
+    for (const it of list) {
+        if (!safeEqual(it.token, subMatch.token)) continue;
+        if (clientIp && it.lastPullIp !== clientIp) { it.lastPullIp = clientIp; changed = true; }
+        if (!isExtraSubExpired(it, now) && now - it.lastPullAt >= EXTRA_SUB_PULL_THROTTLE_MS) {
+            it.pulls += 1;
+            it.lastPullAt = now;
+            changed = true;
+        }
+    }
+    if (changed) await writeExtraSubs(env, list);
+}
+
+/* ---- 附加订阅的独立 WARP 设备凭证 ----
+ * 每条附加订阅在创建时注册一套自己的 WARP 设备（wireguard 一份 + masque 一份），
+ * 存入记录的 wg / masque 字段；到期或撤销时用 DELETE /reg/{deviceId} 注销这套设备，
+ * 已导入客户端的节点随之失效（只影响这一条订阅，主订阅与其它附加订阅不受影响）。 */
+
+/** 注销一台 WARP 设备：2xx / 404 / 410 都视为已注销。 */
+async function regDelete(path, token) {
+    for (const base of regProxyOrder()) {
+        for (const ep of REG_ENDPOINTS) {
+            const headers = { "User-Agent": ep.ua, "CF-Client-Version": ep.ver };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            let res = null;
+            let bodyText = "";
+            try {
+                res = await fetch(base + ep.path + path, { method: "DELETE", headers });
+                bodyText = await res.text();
+            } catch {
+                break;   // 入口不可用：换下一个入口
+            }
+            if (res.ok || res.status === 404 || res.status === 410) return true;
+            if (isRateLimited(res.status, bodyText)) continue;
+        }
+    }
+    return false;
+}
+
+/** 注销单台设备（没有设备信息视为已注销）。 */
+async function revokeDeviceCred(dev) {
+    if (!dev || typeof dev !== "object") return true;
+    if (!dev.deviceId || !dev.token) return true;
+    return await regDelete(`/reg/${dev.deviceId}`, dev.token);
+}
+
+/** 把注销失败的设备记进待注销队列（最多保留 50 条，重复 deviceId 忽略）。 */
+async function queuePendingRevoke(env, dev, kind) {
+    if (!dev || !dev.deviceId || !dev.token) return false;
+    const raw = await kvJson(env, KV_REVOKE_QUEUE);
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.list) ? raw.list : []);
+    if (list.some((x) => x && x.deviceId === dev.deviceId)) return false;
+    list.push({ deviceId: dev.deviceId, token: dev.token, kind: kind || "", ts: Date.now() });
+    return await kvPutJson(env, KV_REVOKE_QUEUE, list.slice(-50));
+}
+
+/** 重试注销队列里的设备；全部成功返回 true，有残留也返回 true（下次再试），只吞异常。 */
+async function sweepPendingRevokes(env) {
+    const raw = await kvJson(env, KV_REVOKE_QUEUE);
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.list) ? raw.list : []);
+    if (!list.length) return true;
+    const left = [];
+    for (const it of list) {
+        let ok = false;
+        try { ok = await revokeDeviceCred(it); } catch { ok = false; }
+        if (!ok) left.push(it);
+    }
+    if (left.length !== list.length) await kvPutJson(env, KV_REVOKE_QUEUE, left);
+    return left.length === 0;
+}
+
+/**
+ * 覆盖一套设备凭证后注销旧的那台（handleReg / 重置链接用）。
+ * 注销失败不抛错（注册流程已经成功，不能让前端误判），转进待注销队列由 cron 重试。
+ * 返回 true = 已注销（或没有旧设备可注销）；false = 注销失败已排队。
+ */
+async function revokeReplacedDevice(env, oldDev, newDev, kind) {
+    try {
+        if (!oldDev || !oldDev.deviceId || !oldDev.token) return true;
+        if (newDev && newDev.deviceId && newDev.deviceId === oldDev.deviceId) return true;
+        let ok = false;
+        try { ok = await revokeDeviceCred(oldDev); } catch { ok = false; }
+        if (!ok) await queuePendingRevoke(env, oldDev, kind);
+        return ok;
+    } catch { return false; }
+}
+
+/** 注册一套独立凭证（wireguard + masque）；中途失败会把已建好的设备注销掉，不留孤儿设备。 */
+async function registerSubCredentials() {
+    const stats = { tries: 0 };
+    let wg = null;
+    try {
+        wg = await registerWireguard(stats);
+        const masque = await registerMasque(stats);
+        return { wg, masque };
+    } catch (e) {
+        if (wg) await revokeDeviceCred(wg);
+        throw e;
+    }
+}
+
+/** 注销附加订阅的整套凭证；两部设备都注销成功才记 revokedAt（失败留给下次清理重试）。 */
+async function revokeExtraSubCreds(it) {
+    let ok = true;
+    if (it.wg) ok = (await revokeDeviceCred(it.wg)) && ok;
+    if (it.masque) ok = (await revokeDeviceCred(it.masque)) && ok;
+    if (ok) {
+        it.revokedAt = it.revokedAt || Date.now();
+        it.revokePending = false;
+    }
+    return ok;
+}
+
+/** 已过期但还没注销凭证的附加订阅 → 注销设备（cron / 面板加载时调用）。 */
+async function sweepExpiredExtraSubs(env) {
+    try { await sweepPendingRevokes(env); } catch { /* 待注销队列重试失败：下次再试 */ }
+    const list = await readExtraSubs(env);
+    const now = Date.now();
+    let changed = false;
+    for (const it of list) {
+        const due = (isExtraSubExpired(it, now) && !it.revokedAt) || it.revokePending;
+        if (due && (it.wg || it.masque)) {
+            await revokeExtraSubCreds(it);
+            changed = true;
+        }
+    }
+    if (changed) await writeExtraSubs(env, list);
+    return changed;
+}
+
+async function handleSubs(env, request, url, host, ua, method) {
+    if (method === "GET") {
+        const mainToken = await ensureSubToken(env, host, ua);
+        try { await sweepExpiredExtraSubs(env); } catch { /* 清理失败不影响面板读取 */ }
+        const mainExpiresAt = await readMainSubExpiry(env);
+        const mainStats = await readMainSubStats(env);
+        const list = await readExtraSubs(env);
+        return json({
+            ok: true,
+            main: mainSubViewWithStats(url, mainToken, mainExpiresAt, mainStats),
+            extras: list.map((it) => extraSubView(url, it)),
+            max: EXTRA_SUBS_MAX,
+            nameMax: EXTRA_SUB_NAME_MAX,
+        });
+    }
+    if (method !== "POST" && method !== "PATCH" && method !== "DELETE") {
+        return json({ ok: false, error: "请用 GET / POST / PATCH / DELETE" }, 405);
+    }
+    let payload = null;
+    try { payload = await request.json(); } catch { payload = null; }
+    const list = await readExtraSubs(env);
+    if (method === "POST") {
+        if (list.length >= EXTRA_SUBS_MAX) {
+            return json({ ok: false, error: `最多只能创建 ${EXTRA_SUBS_MAX} 条附加订阅` }, 400);
+        }
+        const now = Date.now();
+        const exp = parseSubExpiry(payload, now);
+        if (!exp.ok) return json({ ok: false, error: exp.error }, 400);
+        let nodeExclude = [];
+        if (payload && payload.nodeExclude !== undefined && payload.nodeExclude !== null) {
+            const parsed = parseSubNodeExclude(payload.nodeExclude);
+            if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
+            nodeExclude = parsed.exclude;
+        }
+        // 可选：创建时直接指定 token（在注册 WARP 设备之前校验，避免校验失败还白建设备）
+        let customToken = "";
+        if (payload && Object.prototype.hasOwnProperty.call(payload, "token") && payload.token !== undefined && payload.token !== null && payload.token !== "") {
+            const norm = normalizeCustomSubToken(payload.token);
+            if (norm.error) return json({ ok: false, error: norm.error }, 400);
+            const conflict = await extraSubTokenConflict(env, list, norm.token, -1);
+            if (conflict) return json({ ok: false, error: conflict }, 409);
+            customToken = norm.token;
+        }
+        let creds = null;
+        try {
+            creds = await registerSubCredentials();
+        } catch (e) {
+            return json({ ok: false, error: `独立凭证注册失败：${errText(e)}` }, 502);
+        }
+        let token = customToken || newExtraSubToken();
+        if (!customToken) {
+            for (let i = 0; i < 5 && list.some((it) => it.token === token); i++) token = newExtraSubToken();
+        }
+        const rec = {
+            token,
+            name: normalizeSubName(payload && payload.name),
+            tag: normalizeSubTag(payload && payload.tag),
+            nodeExclude,
+            createdAt: now,
+            expiresAt: exp.expiresAt || 0,
+            pulls: 0,
+            lastPullAt: 0,
+            lastPullIp: "",
+            wg: creds.wg,
+            masque: creds.masque,
+            revokedAt: 0,
+        };
+        list.push(rec);
+        if (!(await writeExtraSubs(env, list))) return json({ ok: false, error: "写入 KV 失败" }, 500);
+        await appendAuditLog(env, "sub.create", "创建附加订阅：" + rec.name + (rec.tag ? " [" + rec.tag + "]" : ""), requestClientIp(request), ua);
+        return json({ ok: true, sub: extraSubView(url, rec), extras: list.map((it) => extraSubView(url, it)) });
+    }
+    const token = String((payload && payload.token) || url.searchParams.get("token") || "").trim();
+    // main:true 表示「改主订阅」，不再依赖前端手里的 token（在「订阅分发」里重置/固定 token 后，
+    // 多订阅面板缓存的旧 token 已失效，按 token 匹配会误报 404「未找到该订阅」）。
+    const wantsMain = method === "PATCH" && !!(payload && payload.main === true);
+    if (!token && !wantsMain) return json({ ok: false, error: "缺少 token" }, 400);
+    if (method === "PATCH") {
+        // 主订阅只支持改有效期：token 仍由「订阅分发」面板的重置/固定 token 管理；
+        // 主订阅 WARP 设备不随有效期注销（有效期只决定 /sub 是否继续下发配置）。
+        const mainToken = await readSubToken(env);
+        if (wantsMain || (mainToken && safeEqual(token, mainToken))) {
+            if (!mainToken) return json({ ok: false, error: "主订阅尚未初始化，请刷新面板重试" }, 400);
+            if (payload && (Object.prototype.hasOwnProperty.call(payload, "name") || Object.prototype.hasOwnProperty.call(payload, "newToken"))) {
+                return json({ ok: false, error: "主订阅只支持修改失效时间（改 token 请到「订阅分发」面板）" }, 400);
+            }
+            const mainExp = parseSubExpiry(payload, Date.now());
+            if (!mainExp.ok) return json({ ok: false, error: mainExp.error }, 400);
+            if (!mainExp.provided) return json({ ok: false, error: "缺少 expiresAt 或 expiresInDays" }, 400);
+            if (!(await writeMainSubExpiry(env, mainExp.expiresAt))) return json({ ok: false, error: "写入 KV 失败" }, 500);
+            await appendAuditLog(env, "sub.main.expiry", mainExp.expiresAt > 0 ? ("主订阅改期至 " + new Date(mainExp.expiresAt).toISOString()) : "主订阅设为永久有效", requestClientIp(request), ua);
+            const mainStats = await readMainSubStats(env);
+            return json({
+                ok: true,
+                main: mainSubViewWithStats(url, mainToken, mainExp.expiresAt, mainStats),
+                extras: list.map((it) => extraSubView(url, it)),
+            });
+        }
+    }
+    const idx = list.findIndex((it) => safeEqual(it.token, token));
+    if (method === "DELETE") {
+        if (idx < 0) {
+            const main = await readSubToken(env);
+            if (main && safeEqual(token, main)) {
+                return json({ ok: false, error: "主订阅请在「订阅分发」面板里重置，附加订阅才能在这里撤销" }, 400);
+            }
+            return json({ ok: false, error: "未找到该订阅" }, 404);
+        }
+        const removed = list[idx];
+        let revoked = true;
+        try { revoked = await revokeExtraSubCreds(removed); } catch { revoked = false; }
+        if (!revoked) {
+            // 注销设备失败：先停用该订阅（/sub 立刻 404），记录保留，由 cron / 面板加载重试注销
+            removed.revokedAt = removed.revokedAt || Date.now();
+            removed.revokePending = true;
+            await writeExtraSubs(env, list);
+            return json({ ok: false, error: "设备注销失败，订阅已停用，稍后会自动重试注销" }, 502);
+        }
+        list.splice(idx, 1);
+        if (!(await writeExtraSubs(env, list))) return json({ ok: false, error: "写入 KV 失败" }, 500);
+        await appendAuditLog(env, "sub.revoke", "撤销附加订阅：" + removed.name + "（" + maskToken(removed.token) + "）", requestClientIp(request), ua);
+        return json({ ok: true, removed: { token: removed.token, name: removed.name }, extras: list.map((it) => extraSubView(url, it)) });
+    }
+    // PATCH：改名 / 改失效时间 / 改 token（newToken，可任意组合）
+    if (idx < 0) return json({ ok: false, error: "未找到该订阅" }, 404);
+    const hasName = !!(payload && Object.prototype.hasOwnProperty.call(payload, "name") && payload.name !== undefined && payload.name !== null);
+    const hasNewToken = !!(payload && Object.prototype.hasOwnProperty.call(payload, "newToken") && payload.newToken !== undefined && payload.newToken !== null && payload.newToken !== "");
+    const hasTag = !!(payload && Object.prototype.hasOwnProperty.call(payload, "tag") && payload.tag !== undefined && payload.tag !== null);
+    const hasNodeExclude = !!(payload && Object.prototype.hasOwnProperty.call(payload, "nodeExclude") && payload.nodeExclude !== undefined && payload.nodeExclude !== null);
+    const exp = parseSubExpiry(payload, Date.now());
+    if (!exp.ok) return json({ ok: false, error: exp.error }, 400);
+    if (!hasName && !exp.provided && !hasNewToken && !hasTag && !hasNodeExclude) {
+        return json({ ok: false, error: "没有可更新的字段（name、tag、nodeExclude、expiresAt 或 newToken）" }, 400);
+    }
+    let nextExclude = null;
+    if (hasNodeExclude) {
+        const parsed = parseSubNodeExclude(payload.nodeExclude);
+        if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
+        nextExclude = parsed.exclude;
+    }
+    let nextToken = "";
+    if (hasNewToken) {
+        const norm = normalizeCustomSubToken(payload.newToken);
+        if (norm.error) return json({ ok: false, error: norm.error }, 400);
+        nextToken = norm.token;
+        if (nextToken !== list[idx].token) {
+            const conflict = await extraSubTokenConflict(env, list, nextToken, idx);
+            if (conflict) return json({ ok: false, error: conflict }, 409);
+        }
+    }
+    if (hasName) list[idx].name = normalizeSubName(payload.name);
+    if (hasTag) list[idx].tag = normalizeSubTag(payload.tag);
+    if (hasNodeExclude) list[idx].nodeExclude = nextExclude;
+    if (hasNewToken) list[idx].token = nextToken;
+    if (exp.provided) {
+        list[idx].expiresAt = exp.expiresAt;
+        const active = list[idx].expiresAt === 0 || list[idx].expiresAt > Date.now();
+        const hasCreds = !!(list[idx].wg && list[idx].masque);
+        if (active && (list[idx].revokedAt || !hasCreds || list[idx].revokePending)) {
+            // 旧设备已注销（或老记录没有独立凭证）：重新注册一套独立凭证
+            try {
+                const creds = await registerSubCredentials();
+                list[idx].wg = creds.wg;
+                list[idx].masque = creds.masque;
+                list[idx].revokedAt = 0;
+                list[idx].revokePending = false;
+            } catch (e) {
+                return json({ ok: false, error: `续期后注册独立凭证失败：${errText(e)}` }, 502);
+            }
+        }
+    }
+    if (!(await writeExtraSubs(env, list))) return json({ ok: false, error: "写入 KV 失败" }, 500);
+    await appendAuditLog(env, "sub.update", "修改附加订阅：" + list[idx].name + (list[idx].tag ? " [" + list[idx].tag + "]" : ""), requestClientIp(request), ua);
+    return json({ ok: true, sub: extraSubView(url, list[idx]), extras: list.map((it) => extraSubView(url, it)) });
+}
+/* ==== NODE_OPTIONS_START ==== */
+/* GET /api/nodes → { ok, exclude, categories, interval }；POST /api/nodes { exclude: [...] } → 写 KV。 */
+async function handleNodeOptions(env, request, method) {
+    if (method === "GET") {
+        const opts = await loadNodeOptions(env);
+        return json({ ok: true, exclude: opts.exclude, categories: NODE_CATEGORIES.slice(), interval: SUB_INTERVAL_DEFAULT_HOURS });
+    }
+    if (method === "POST") {
+        let payload = null;
+        try { payload = await request.json(); } catch { payload = null; }
+        if (!payload || !Array.isArray(payload.exclude)) {
+            return json({ ok: false, error: "请求体必须是 { exclude: [...] }" }, 400);
+        }
+        const bad = payload.exclude.find((x) => !NODE_CATEGORIES.includes(x));
+        if (bad !== undefined) {
+            return json({ ok: false, error: `未知的节点类型：${String(bad)}` }, 400);
+        }
+        const opts = normalizeNodeOptions(payload);
+        if (!PROTOCOL_ORDER.some((p) => !opts.exclude.includes(p))) {
+            return json({ ok: false, error: "至少保留一类 WARP 节点（AmneziaWG / MASQUE_H2 / MASQUE_H3）" }, 400);
+        }
+        if (!(await saveNodeOptions(env, opts))) {
+            return json({ ok: false, error: "写入 KV 失败" }, 500);
+        }
+        return json({ ok: true, exclude: opts.exclude });
+    }
+    return json({ ok: false, error: "请用 GET 或 POST" }, 405);
+}
+/* ==== NODE_OPTIONS_END ==== */
+
+/* ==== HIDDEN_ADMIN_END ==== */
+
 export default {
-    async fetch(request, env) {
+    async scheduled(event, env, ctx) {
+        try {
+            await recordCronRun(env);
+            await sweepExpiredExtraSubs(env);
+        } catch { /* 定时清理失败不影响下次触发 */ }
+    },
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const pathname = url.pathname;
         const host = url.hostname;
@@ -4523,10 +6557,21 @@ export default {
         const method = request.method.toUpperCase();
 
         try {
+            /* ONBOARDING_HOOK */
+            const __skipOnboard = pathname === "/sub" || pathname === "/stats";
+            const __onboardCfg = __skipOnboard ? null : await readOnboardingConfig(env);
+            if (!__skipOnboard && !__onboardCfg && !(env && env.ADMIN)) {
+                const __onboard = await handleOnboarding(request, env, url, host, ua, method);
+                if (__onboard) return __onboard;
+            }
+            if (__onboardCfg) env = withOnboardingAdmin(env, __onboardCfg);
+            /* HIDDEN_ADMIN_HOOK */
+            const __hiddenAdmin = await handleHiddenAdmin(request, env, url, host, ua, method);
+            if (__hiddenAdmin) return __hiddenAdmin;
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url, ua, isIpv6Request(request));
+                return await handleSub(env, url, ua, isIpv6Request(request), requestClientIp(request), ctx);
             }
 
             /* ---- 公开统计：免鉴权、不读 KV（必须排在 /api 前缀鉴权块之前） ---- */

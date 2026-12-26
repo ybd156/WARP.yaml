@@ -31,6 +31,10 @@
         status: null,        // /api/status 原样数据（wg / masque 为脱敏摘要）
         stats: null,         // /api/stats 公开统计（节点规模）；null = 保留页面内置默认值
         subUrl: "",          // /api/subtoken 返回的真实订阅链接
+        savingToken: false,  // 保存自定义订阅 token 请求进行中
+        nodeExclude: [],     // /api/nodes 返回的「不下发」节点类型列表
+        nodeOptionsLoaded: false, // 是否已读到 /api/nodes
+        savingNodes: false,  // 保存节点下发设置请求进行中
         // 只缓存公钥/私钥两个字段，/api/keys 返回的 token、deviceId 一律不进内存
         keys: { wg: null, masque: null },
         logs: [],
@@ -82,6 +86,14 @@
         btnImportClash: $("btn-import-clash"),
         btnImportShadowrocket: $("btn-import-shadowrocket"),
         btnResetSub: $("btn-reset-sub"),
+        subTokenInput: $("sub-token-input"),
+        btnSaveToken: $("btn-save-token"),
+        subTokenStatus: $("sub-token-status"),
+        nodeChecks: Array.prototype.slice.call(document.querySelectorAll("[data-node-cat]")),
+        btnSaveNodes: $("btn-save-nodes"),
+        nodesStatus: $("nodes-status"),
+        nodesBadge: $("nodes-badge"),
+        nodesBadgeText: $("nodes-badge-text"),
         qrFrame: $("qr-frame"),
         subQrBox: $("sub-qr-box"),
         qrCaptionText: $("qr-caption-text"),
@@ -885,6 +897,8 @@
         el.btnImportClash.disabled = !subReady;
         el.btnImportShadowrocket.disabled = !subReady;
         el.btnResetSub.disabled = state.running || !subReady;
+        syncSubTokenUI(subReady);
+        syncNodeOptionsUI();
 
         /* 初始化入口（位于 WARP 凭证面板底部） */
         if (state.running) {
@@ -1549,11 +1563,11 @@
                 icon: "i-refresh",
                 iconClass: "is-accent",
                 title: "重新初始化全部凭证？",
-                desc: "覆盖当前的 WireGuard 与 MASQUE 凭证。",
+                desc: "重新注册 WireGuard 与 MASQUE 凭证，并注销当前设备。",
                 impactTitle: "影响范围",
                 impact: [
-                    { text: "WireGuard 与 MASQUE 凭证将被覆盖", icon: "i-key", tone: "is-danger" },
-                    { text: "已导入的客户端需要重新拉取订阅", icon: "i-refresh", tone: "is-accent" },
+                    { text: "旧设备会被注销，已导入客户端的旧配置立即失效（无需更新订阅）", icon: "i-key", tone: "is-danger" },
+                    { text: "订阅会自动下发新凭证，已导入的客户端重新拉取订阅即可恢复", icon: "i-refresh", tone: "is-accent" },
                     { text: "流程约需 10–40 秒，取决于注册服务响应速度", icon: "i-clock", tone: "" }
                 ],
                 confirmText: "重新初始化",
@@ -1628,6 +1642,227 @@
         log("正在唤起小火箭（Shadowrocket）导入订阅", "info");
     }
 
+    /* SUBTOKEN_SET_BEGIN */
+    /* ------------------------- 固定订阅 token ------------------------- */
+
+    /** 从 state.subUrl 解析当前 token（输入框回填与「未变化」判断用）。 */
+    function currentSubToken() {
+        if (!state.subUrl) return "";
+        var m = /[?&]token=([^&#]+)/.exec(state.subUrl);
+        if (!m) return "";
+        try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+
+    /** 同步「固定订阅 token」行：回填当前 token、同步禁用态（用户正在输入时不覆盖）。 */
+    function syncSubTokenUI(subReady) {
+        if (!el.subTokenInput) return;
+        var ready = !!subReady && !!state.subUrl;
+        el.subTokenInput.disabled = state.running || state.savingToken || !ready;
+        el.btnSaveToken.disabled = state.running || state.savingToken || !ready;
+        if (document.activeElement !== el.subTokenInput) {
+            el.subTokenInput.value = ready ? currentSubToken() : "";
+        }
+        if (!ready && el.subTokenStatus) el.subTokenStatus.textContent = "";
+    }
+
+    function setSubTokenStatus(text, cls) {
+        if (!el.subTokenStatus) return;
+        el.subTokenStatus.textContent = text || "";
+        el.subTokenStatus.className = "sub-token-status" + (cls ? " " + cls : "");
+    }
+
+    /** 保存自定义订阅 token：立即换链接（旧 token 失效），WARP 凭证保持不变。 */
+    async function saveSubToken() {
+        if (state.running || state.savingToken) return;
+        if (!allReady() || !state.subUrl) {
+            toast("订阅链接尚未就绪，请先完成初始化", "info");
+            return;
+        }
+        var value = (el.subTokenInput.value || "").trim();
+        if (!value) {
+            toast("请输入想固定的 token", "info");
+            el.subTokenInput.focus();
+            return;
+        }
+        if (value.length < 6 || value.length > 64) {
+            toast("token 长度需在 6–64 个字符之间", "err");
+            el.subTokenInput.focus();
+            return;
+        }
+        if (!/^[A-Za-z0-9_-]+$/.test(value)) {
+            toast("token 只能包含字母、数字、- 和 _", "err");
+            el.subTokenInput.focus();
+            return;
+        }
+        if (value === currentSubToken()) {
+            setSubTokenStatus("token 未变化，无需保存", "ok");
+            return;
+        }
+
+        var ok = await openConfirm({
+            kicker: "Subscription",
+            icon: "i-link",
+            iconClass: "is-neutral",
+            title: "把订阅 token 固定为这个值？",
+            desc: "订阅链接会立即变成 /sub?token=" + value + "，旧链接立即失效。",
+            impactTitle: "影响范围",
+            impact: [
+                { text: "旧链接立即 404，无法再拉取配置", icon: "i-alert-triangle", tone: "is-danger" },
+                { text: "WARP 凭证不变，已导入客户端的节点仍可继续使用", icon: "i-check-circle", tone: "is-accent" },
+                { text: "新链接立即生效，可重新复制或扫码导入", icon: "i-check-circle", tone: "is-accent" }
+            ],
+            confirmText: "保存 token",
+            confirmClass: "btn-dark",
+            cancelText: "取消"
+        });
+        if (!ok) return;
+
+        state.savingToken = true;
+        var span = el.btnSaveToken.querySelector("span");
+        var label = span || el.btnSaveToken;
+        var prevLabel = label.textContent;
+        label.textContent = "正在保存…";
+        setSubTokenStatus("正在保存…", "");
+        renderData();
+
+        try {
+            var r = await api("/api/subtoken", { method: "POST", body: { token: value } });
+            if (!r.ok) {
+                var msg = errOf(r);
+                setSubTokenStatus("保存失败：" + msg, "err");
+                log("保存订阅 token 失败：" + msg, "err");
+                toast("保存订阅 token 失败：" + msg, "err");
+                return;
+            }
+            state.subUrl = (r.body && r.body.subUrl) || state.subUrl;
+            renderData();
+            renderQr(true);
+            setSubTokenStatus("已保存：链接已固定为这个 token，旧链接已失效", "ok");
+            log("订阅 token 已固定，旧链接失效（WARP 凭证未变）", "ok");
+            toast("订阅 token 已保存，旧链接已失效", "ok");
+        } catch (e) {
+            var em = (e && e.message) ? e.message : String(e);
+            setSubTokenStatus("保存失败：" + em, "err");
+            log("保存订阅 token 失败：" + em, "err");
+            toast("保存订阅 token 失败，请稍后重试", "err");
+        } finally {
+            state.savingToken = false;
+            label.textContent = prevLabel;
+            renderData();
+        }
+    }
+
+    /* SUBTOKEN_SET_END */
+    /* NODE_OPTIONS_UI_BEGIN */
+    /* ------------------------- 节点下发过滤 ------------------------- */
+
+    /** 读取 KV 中的节点下发过滤（GET /api/nodes）；失败时保持默认（全部下发）。 */
+    async function loadNodeOptions() {
+        try {
+            var r = await api("/api/nodes");
+            if (!r.ok) return;
+            var body = r.body || {};
+            state.nodeExclude = Array.isArray(body.exclude) ? body.exclude.slice() : [];
+            state.nodeOptionsLoaded = true;
+            paintNodeOptions();
+            renderData();
+        } catch (e) {
+            /* 读取失败不阻断面板其它功能：按「全部下发」显示 */
+        }
+    }
+
+    /** 把 state.nodeExclude 回填到勾选框与行样式。 */
+    function paintNodeOptions() {
+        var boxes = el.nodeChecks || [];
+        for (var i = 0; i < boxes.length; i++) {
+            var box = boxes[i];
+            var cat = box.getAttribute("data-node-cat");
+            var on = state.nodeExclude.indexOf(cat) >= 0;
+            box.checked = on;
+            var row = box.parentNode;
+            if (row && row.classList) row.classList.toggle("is-off", on);
+        }
+    }
+
+    /** 同步「节点下发」的禁用态与状态胶囊。 */
+    function syncNodeOptionsUI() {
+        var boxes = el.nodeChecks || [];
+        var locked = state.running || state.savingNodes || !state.nodeOptionsLoaded;
+        for (var i = 0; i < boxes.length; i++) boxes[i].disabled = locked;
+        if (el.btnSaveNodes) el.btnSaveNodes.disabled = locked;
+        if (el.nodesBadgeText) {
+            el.nodesBadgeText.textContent = !state.nodeOptionsLoaded
+                ? "读取中"
+                : (state.nodeExclude.length ? "隐藏 " + state.nodeExclude.length + " 类" : "全部下发");
+        }
+        if (el.nodesBadge) {
+            setClass(el.nodesBadge, "chip " + (!state.nodeOptionsLoaded ? "is-muted" : (state.nodeExclude.length ? "is-warn" : "is-ok")));
+        }
+    }
+
+    function setNodesStatus(text, cls) {
+        if (!el.nodesStatus) return;
+        el.nodesStatus.textContent = text || "";
+        el.nodesStatus.className = "nodes-status" + (cls ? " " + cls : "");
+    }
+
+    /** 保存节点下发过滤：POST /api/nodes { exclude: [...] }。 */
+    async function saveNodeOptions() {
+        if (state.running || state.savingNodes) return;
+        var boxes = el.nodeChecks || [];
+        var next = [];
+        var warpKept = false;
+        for (var i = 0; i < boxes.length; i++) {
+            var cat = boxes[i].getAttribute("data-node-cat");
+            if (boxes[i].checked) next.push(cat);
+            if (cat !== "VPNGate" && !boxes[i].checked) warpKept = true;
+        }
+        if (!warpKept) {
+            setNodesStatus("三类 WARP 节点至少保留一类（全部勾掉时不会保存）", "err");
+            toast("三类 WARP 节点至少保留一类", "err");
+            return;
+        }
+        state.savingNodes = true;
+        var span = el.btnSaveNodes.querySelector("span");
+        var label = span || el.btnSaveNodes;
+        var prevLabel = label.textContent;
+        label.textContent = "正在保存…";
+        setNodesStatus("正在保存…", "");
+        renderData();
+        try {
+            var r = await api("/api/nodes", { method: "POST", body: { exclude: next } });
+            if (!r.ok) {
+                var msg = errOf(r);
+                setNodesStatus("保存失败：" + msg, "err");
+                log("保存节点下发设置失败：" + msg, "err");
+                toast("保存节点下发设置失败：" + msg, "err");
+                return;
+            }
+            state.nodeExclude = (r.body && Array.isArray(r.body.exclude)) ? r.body.exclude.slice() : next;
+            state.nodeOptionsLoaded = true;
+            paintNodeOptions();
+            renderData();
+            setNodesStatus(
+                state.nodeExclude.length
+                    ? "已保存：不下发 " + state.nodeExclude.join("、") + "；客户端重新拉取订阅后生效"
+                    : "已保存：全部节点都下发；客户端重新拉取订阅后生效",
+                "ok"
+            );
+            log("节点下发设置已保存：" + (state.nodeExclude.length ? "不下发 " + state.nodeExclude.join("、") : "全部下发"), "ok");
+            toast("节点下发设置已保存", "ok");
+        } catch (e) {
+            var em = (e && e.message) ? e.message : String(e);
+            setNodesStatus("保存失败：" + em, "err");
+            log("保存节点下发设置失败：" + em, "err");
+            toast("保存节点下发设置失败，请稍后重试", "err");
+        } finally {
+            state.savingNodes = false;
+            label.textContent = prevLabel;
+            renderData();
+        }
+    }
+
+    /* NODE_OPTIONS_UI_END */
     async function resetSub() {
         if (state.running) {
             toast("初始化流程运行中，请稍候再重置订阅", "info");
@@ -1643,12 +1878,12 @@
             icon: "i-alert-triangle",
             iconClass: "is-danger",
             title: "重置订阅链接？",
-            desc: "当前订阅链接会立即失效，已导入的客户端将无法继续拉取配置。",
+            desc: "重新生成订阅链接并轮换 WARP 设备凭证：旧链接、旧配置都会立即失效。",
             impactTitle: "影响范围",
             impact: [
                 { text: "旧链接立即失效，无法再拉取配置", icon: "i-alert-triangle", tone: "is-danger" },
-                { text: "已导入的客户端需要重新添加新链接", icon: "i-refresh", tone: "is-danger" },
-                { text: "新链接会立即生成，可重新复制或扫码", icon: "i-check-circle", tone: "is-accent" }
+                { text: "旧设备会被注销，已导入客户端的旧配置立即失效（无需更新订阅）", icon: "i-alert-triangle", tone: "is-danger" },
+                { text: "新链接与新凭证一起生成，重新复制即可导入", icon: "i-check-circle", tone: "is-accent" }
             ],
             confirmText: "确认重置",
             confirmClass: "btn-danger-solid",
@@ -1659,7 +1894,7 @@
         el.btnResetSub.disabled = true;
         var span = el.btnResetSub.querySelector("span");
         if (span) span.textContent = "正在重置…";
-        log("正在重置订阅链接…", "info");
+        log("正在重置订阅链接并轮换凭证（约需 10–40 秒）…", "info");
 
         try {
             var r = await api("/api/subtoken/reset", { method: "POST" });
@@ -1671,8 +1906,8 @@
             state.subUrl = (r.body && r.body.subUrl) || "";
             renderData();
             renderQr(true);
-            log("订阅链接已重置，旧链接已失效，新链接已生成", "ok");
-            toast("订阅链接已重置，旧链接已失效", "ok");
+            log("订阅链接与凭证已重置，旧链接和旧配置均已失效", "ok");
+            toast("订阅链接已重置，旧链接与旧配置均已失效", "ok");
             await loadStatus(true);
             renderData();
             renderQr(true);
@@ -1797,6 +2032,24 @@
 
         el.btnInit.addEventListener("click", runSafely(onInit));
         el.btnResetSub.addEventListener("click", runSafely(resetSub));
+        if (el.btnSaveToken) el.btnSaveToken.addEventListener("click", runSafely(saveSubToken));
+        if (el.subTokenInput) el.subTokenInput.addEventListener("keydown", function (e) {
+            if (e && e.key === "Enter") {
+                e.preventDefault();
+                runSafely(saveSubToken)();
+            }
+        });
+        if (el.btnSaveNodes) el.btnSaveNodes.addEventListener("click", runSafely(saveNodeOptions));
+        if (el.nodeChecks && el.nodeChecks.length) {
+            for (var ni = 0; ni < el.nodeChecks.length; ni++) {
+                (function (box) {
+                    box.addEventListener("change", function () {
+                        var row = box.parentNode;
+                        if (row && row.classList) row.classList.toggle("is-off", !!box.checked);
+                    });
+                })(el.nodeChecks[ni]);
+            }
+        }
         el.btnLogout.addEventListener("click", runSafely(logout));
         el.btnRefresh.addEventListener("click", runSafely(refreshStatus));
         el.btnCopySub.addEventListener("click", runSafely(copySub));
@@ -1832,6 +2085,7 @@
                 log("凭证尚未注册，点击「初始化注册」开始初始化", "info");
             }
             await loadSubToken();
+            await loadNodeOptions();
             renderQr(true);
             renderData();
         } catch (e) {

@@ -51,6 +51,7 @@
     <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v11"/><path d="m8 10 4 4 4-4"/><path d="M4 19.5h16"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6.5 7 7.4 19a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7"/><path d="M9 7V4.5h6V7"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.7-6.2L3 8.5"/><path d="M3 3.5v5h5"/></symbol>
+    <symbol id="i-ipv6" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.2"/><circle cx="18" cy="12" r="2.2"/><path d="M8.2 12h7.6"/><path d="M12 4.5v3.3M12 16.2v3.3"/></symbol>
 </svg>
 
 <div class="app-frame">
@@ -66,7 +67,7 @@
             </a>
 
             <div class="topbar-actions">
-                <a class="topbar-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
+                <a class="topbar-link" href="https://github.com/ybd156/WARP.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
                     <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
                     <span>项目源码</span>
                     <svg class="icon icon-external" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
@@ -91,6 +92,22 @@
 
     <div class="frame-content">
         <main id="main-content">
+
+            <!-- SIDE_NAV_BEGIN -->
+            <nav class="side-nav" aria-label="面板分类">
+                <p class="side-nav-title">分类</p>
+                <div class="side-nav-list" role="tablist" aria-orientation="vertical">
+                    <button class="side-tab is-active" type="button" role="tab" aria-selected="true" data-nav-tab="hero"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg><span>订阅分发</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="nodes"><svg class="icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>节点下发</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="subs"><svg class="icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>多订阅</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="ipv6"><svg class="icon" aria-hidden="true"><use href="#i-ipv6"></use></svg><span>隧道 IPv6</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="creds"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg><span>WARP 凭证</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="rules"><svg class="icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>自定义规则</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="logs"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>运行日志</span></button>
+                    <button class="side-tab" type="button" role="tab" aria-selected="false" data-nav-tab="clients"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg><span>客户端下载</span></button>
+                </div>
+            </nav>
+            <!-- SIDE_NAV_END -->
 
             <!-- 页头：状态胶囊与标题同一行组 -->
             <header class="page-head">
@@ -224,10 +241,42 @@
                     </div>
                 </div>
 
+                <!-- SUBTOKEN_SET_BEGIN -->
+                <!-- 固定订阅 token（scripts/apply-subtoken-set.mjs 注入） -->
+                <style>
+                /* —— 固定订阅 token（scripts/apply-subtoken-set.mjs 注入）—— */
+                .sub-token-row{margin-top:16px;padding-top:14px;border-top:1px dashed var(--line-strong)}
+                .sub-token-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:8px}
+                .sub-token-title{margin:0;font-size:12.5px;font-weight:650;color:var(--ink-2);line-height:1.45}
+                .sub-token-desc{margin:0;font-size:11.5px;color:var(--faint);line-height:1.5;flex:1 1 260px;min-width:0}
+                .sub-token-form{display:flex;flex-wrap:wrap;gap:8px}
+                .sub-token-input{flex:1 1 260px;min-width:200px;min-height:38px;padding:7px 12px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:10px;transition:border-color .15s ease,box-shadow .15s ease,background .15s ease}
+                .sub-token-input:focus{outline:none;border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 3px var(--accent-soft)}
+                .sub-token-input:disabled{opacity:.55}
+                .sub-token-form .btn{flex:none;min-height:38px}
+                .sub-token-status{margin:8px 0 0;font-size:12px;color:var(--muted);min-height:1.2em;line-height:1.45}
+                .sub-token-status.ok{color:var(--ok-text)}
+                .sub-token-status.err{color:var(--danger-text)}
+                @media (max-width:640px){
+                .sub-token-form .btn{flex:1 1 120px}
+                }
+                </style>
+                <div class="sub-token-row" id="sub-token-row">
+                    <div class="sub-token-head">
+                        <p class="sub-token-title">固定订阅 token</p>
+                        <p class="sub-token-desc">保存后链接立即换成 /sub?token=新值，旧链接立即失效；WARP 凭证不变，已导入客户端的节点仍可用（与「重置链接」不同）。</p>
+                    </div>
+                    <div class="sub-token-form">
+                        <input class="sub-token-input" id="sub-token-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="64" placeholder="6–64 位：字母、数字、- 或 _（例如 warp-my-2026）" aria-label="自定义订阅 token" disabled>
+                        <button class="btn" id="btn-save-token" type="button" disabled>保存 token</button>
+                    </div>
+                    <p class="sub-token-status" id="sub-token-status" role="status" aria-live="polite"></p>
+                </div>
+                <!-- SUBTOKEN_SET_END -->
                 <div class="danger-zone">
                     <div class="danger-copy">
                         <strong>重置订阅链接</strong>
-                        <span>旧链接会立即失效，所有已导入的客户端都需要重新添加。</span>
+                        <span>旧链接立即失效，同时轮换 WARP 凭证：已导入客户端的旧配置也立即失效。</span>
                     </div>
                     <button class="btn btn-danger" id="btn-reset-sub" type="button" disabled>
                         <svg class="icon" aria-hidden="true"><use href="#i-rotate"></use></svg><span>重置链接</span>
@@ -235,6 +284,289 @@
                 </div>
             </section>
 
+            <!-- NODE_OPTIONS_UI_BEGIN -->
+            <!-- 节点下发过滤（scripts/apply-node-options-ui.mjs 注入） -->
+            <style>
+            /* —— 节点下发过滤（scripts/apply-node-options-ui.mjs 注入）—— */
+            .panel-nodes .nodes-list{display:flex;flex-direction:column;gap:8px}
+            .panel-nodes .nodes-row{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);cursor:pointer;transition:border-color .15s ease,background .15s ease}
+            .panel-nodes .nodes-row:hover{border-color:var(--line-strong)}
+            .panel-nodes .nodes-row.is-off{background:var(--surface);border-style:dashed}
+            .panel-nodes .nodes-check{flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:var(--accent);cursor:pointer}
+            .panel-nodes .nodes-check:disabled{cursor:default;opacity:.55}
+            .panel-nodes .nodes-copy{min-width:0;flex:1}
+            .panel-nodes .nodes-copy strong{display:block;font-size:13.5px;color:var(--ink);line-height:1.4}
+            .panel-nodes .nodes-copy span{display:block;margin-top:2px;font-size:12px;color:var(--muted);line-height:1.5}
+            .panel-nodes .nodes-foot{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
+            .panel-nodes .nodes-hint{margin:0;font-size:11.5px;color:var(--faint);line-height:1.5;flex:1 1 260px}
+            .panel-nodes .nodes-status{margin:8px 0 0;font-size:12.5px;color:var(--muted);min-height:1.2em}
+            .panel-nodes .nodes-status.ok{color:var(--ok-text)}
+            .panel-nodes .nodes-status.err{color:var(--danger-text)}
+            </style>
+            <section class="panel panel-nodes" aria-label="节点下发">
+                <div class="panel-head">
+                    <div class="panel-title">
+                        <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
+                        <div>
+                            <h2>节点下发</h2>
+                            <p>勾选不下发的节点类型，保存后客户端重新拉取订阅即生效（主订阅与多订阅通用）</p>
+                        </div>
+                    </div>
+                    <span class="chip is-muted" id="nodes-badge"><span class="chip-dot"></span><span id="nodes-badge-text">读取中</span></span>
+                </div>
+                <div class="nodes-list" id="nodes-list">
+                    <label class="nodes-row">
+                        <input class="nodes-check" type="checkbox" data-node-cat="AmneziaWG" disabled>
+                        <span class="nodes-copy"><strong>不下发 AmneziaWG</strong><span>AmneziaWG-*：WireGuard + 混淆（UDP），兼容性最好</span></span>
+                    </label>
+                    <label class="nodes-row">
+                        <input class="nodes-check" type="checkbox" data-node-cat="MASQUE_H2" disabled>
+                        <span class="nodes-copy"><strong>不下发 MASQUE_H2</strong><span>MASQUE_H2-*：MASQUE over HTTP/2（TCP 443）</span></span>
+                    </label>
+                    <label class="nodes-row">
+                        <input class="nodes-check" type="checkbox" data-node-cat="MASQUE_H3" disabled>
+                        <span class="nodes-copy"><strong>不下发 MASQUE_H3</strong><span>MASQUE_H3-*：MASQUE over HTTP/3（QUIC，UDP 443），抗探测最好</span></span>
+                    </label>
+                    <label class="nodes-row">
+                        <input class="nodes-check" type="checkbox" data-node-cat="VPNGate" disabled>
+                        <span class="nodes-copy"><strong>不下发落地节点</strong><span>🏠 落地家宽（VPN Gate 住宅出口），仅 mihomo 订阅包含</span></span>
+                    </label>
+                </div>
+                <div class="nodes-foot">
+                    <button class="btn btn-dark" id="btn-save-nodes" type="button" disabled>保存下发设置</button>
+                    <p class="nodes-hint">三类 WARP 节点至少保留一类（全部勾掉时不会保存）。订阅链接自带 &amp;interval=24，客户端每 24 小时自动更新一次。</p>
+                </div>
+                <p class="nodes-status" id="nodes-status" role="status" aria-live="polite"></p>
+            </section>
+            <!-- NODE_OPTIONS_UI_END -->
+            <!-- MULTI_SUBS_PANEL_BEGIN -->
+            <!-- 多订阅（scripts/apply-subs-page.mjs 注入） -->
+            <style>
+            /* —— 多订阅面板（scripts/apply-subs-page.mjs 注入）—— */
+            .panel-subs .subs-add{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+            .panel-subs .subs-input{font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;padding:7px 10px;min-height:36px;transition:border-color .15s ease,box-shadow .15s ease}
+            .panel-subs .subs-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+            .panel-subs .subs-new-name{flex:1 1 220px;min-width:160px}
+            .panel-subs .subs-list{display:flex;flex-direction:column;gap:10px}
+            .panel-subs .subs-row{border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:10px 12px}
+            .panel-subs .subs-main{border-color:var(--line-strong)}
+            .panel-subs .subs-row-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+            .panel-subs .subs-tag{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.3;color:var(--accent-strong);background:var(--accent-soft)}
+            .panel-subs .subs-title{font-size:13.5px;color:var(--ink)}
+            .panel-subs .subs-name{flex:0 1 200px;min-width:120px;min-height:32px;padding:5px 9px}
+            .panel-subs .subs-meta{color:var(--muted);font-size:12px;line-height:1.4}
+            .panel-subs .subs-row .url-box{background:var(--surface)}
+            .panel-subs .subs-row .url-box input{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px}
+            .panel-subs .subs-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+            .panel-subs .subs-actions .mini-btn.danger{color:var(--danger-text);border-color:var(--line-strong)}
+            .panel-subs .subs-actions .mini-btn.danger:hover{border-color:var(--danger);background:var(--danger-soft)}
+            .panel-subs .subs-actions .mini-btn.armed{border-color:var(--danger);background:var(--danger-soft);color:var(--danger-text);font-weight:700}
+            .panel-subs .subs-expiry-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+            .panel-subs .subs-quick-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+            .panel-subs .subs-quick-label{color:var(--muted);font-size:11.5px}
+            .panel-subs .subs-quick-row .mini-btn{min-height:28px;padding:3px 9px;font-size:12px}
+            .panel-subs .subs-expires{min-height:32px;padding:5px 9px;font-size:12.5px}
+            .panel-subs .subs-new-expires{flex:0 1 210px;min-width:170px}
+            .panel-subs .subs-token-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+            .panel-subs .subs-token{flex:1 1 220px;min-width:160px;min-height:32px;padding:5px 9px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12.5px}
+            .panel-subs .subs-new-token{flex:1 1 200px;min-width:160px}
+            .panel-subs .subs-token-note{color:var(--muted);font-size:11.5px;line-height:1.4}
+            .panel-subs .subs-expiry-note{color:var(--muted);font-size:12px;line-height:1.4}
+            .panel-subs .subs-expiry-note.is-expired{color:var(--danger-text);font-weight:600}
+            .panel-subs .subs-cred-note{margin:6px 0 0;color:var(--muted);font-size:11.5px;line-height:1.45}
+            .panel-subs .subs-row.is-expired{border-style:dashed}
+            .panel-subs .subs-row.is-expired .subs-name{opacity:.75}
+            .panel-subs .subs-empty{color:var(--muted);font-size:13px;line-height:1.55;margin:0;padding:14px;border:1px dashed var(--line-strong);border-radius:10px;text-align:center;background:var(--surface-2)}
+            .panel-subs .subs-status{margin:12px 0 0;font-size:13px;color:var(--muted);min-height:1.2em}
+            .panel-subs .subs-status.ok{color:var(--ok-text)}
+            .panel-subs .subs-status.err{color:var(--danger-text)}
+            .panel-subs .subs-logs{margin-top:14px}
+            .panel-subs .subs-log-panel{border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:10px 12px}
+            .panel-subs .subs-log-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-bottom:8px}
+            .panel-subs .subs-log-title{font-size:13px;color:var(--ink)}
+            .panel-subs .subs-log-head .mini-btn:first-of-type{margin-left:auto}
+            .panel-subs .subs-log-head .mini-btn{min-height:28px;padding:3px 9px;font-size:12px}
+            .panel-subs .subs-actions .mini-btn.is-active,.panel-subs .subs-token-row .mini-btn.is-active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong)}
+            .panel-subs .subs-token-row .mini-btn.is-off{opacity:.55;text-decoration:line-through}
+            .panel-subs .subs-row.is-soon{border-color:var(--warn,#b7791f)}
+            .panel-subs .subs-row.is-soon .subs-expiry-note{color:var(--warn-text,#8a5a00);font-weight:600}
+            .panel-subs .subs-row.is-urgent{border-color:var(--danger);box-shadow:0 0 0 2px var(--danger-soft)}
+            .panel-subs .subs-row.is-urgent .subs-expiry-note{color:var(--danger-text);font-weight:700}
+            .panel-subs .subs-tag-label{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .panel-subs .subs-tag-input{flex:1 1 180px;min-width:140px;min-height:32px;padding:5px 9px;font-size:12.5px}
+            .panel-subs .subs-stats{margin:4px 0 10px}
+            .panel-subs .subs-stat-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px}
+            .panel-subs .subs-stat-card{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+            .panel-subs .subs-stat-num{font-size:20px;font-weight:800;color:var(--ink);line-height:1.2}
+            .panel-subs .subs-stat-label{font-size:11.5px;color:var(--muted)}
+            .panel-subs .subs-trend{display:flex;align-items:flex-end;gap:6px;padding:8px 10px 4px;border:1px solid var(--line);border-radius:10px;background:var(--surface);min-height:86px}
+            .panel-subs .subs-trend-col{flex:1 1 0;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:28px}
+            .panel-subs .subs-trend-bar{display:block;width:70%;max-width:26px;border-radius:5px 5px 0 0;background:var(--accent)}
+            .panel-subs .subs-trend-bar.is-zero{background:var(--line-strong)}
+            .panel-subs .subs-trend-val{font-size:10.5px;color:var(--ink-2);line-height:1.1}
+            .panel-subs .subs-trend-day{font-size:10px;color:var(--muted);line-height:1.1;white-space:nowrap}
+            .panel-subs .subs-privacy-row,.panel-subs .subs-log-filters{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px}
+            .panel-subs .subs-privacy-row .mini-btn,.panel-subs .subs-log-filters .mini-btn{min-height:28px;padding:3px 9px;font-size:12px}
+            .panel-subs .subs-log-filters .mini-btn.is-active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong);font-weight:700}
+            .panel-subs .subs-log-search{flex:1 1 200px;min-width:150px;min-height:30px;padding:4px 9px;font-size:12px}
+            .panel-subs .subs-log-tag{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700;color:var(--accent-strong);background:var(--accent-soft)}
+            .panel-subs .subs-log-client{color:var(--ink-2);font-size:11.5px;padding:1px 6px;border-radius:999px;border:1px solid var(--line-strong)}
+            .panel-subs .subs-log-flag{color:var(--danger-text);font-size:11.5px;font-weight:700}
+            .panel-subs .subs-log-item.is-multi-ip{border-color:var(--warn,#b7791f)}
+            .panel-subs .subs-audit-head{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-strong)}
+            .panel-subs .subs-audit-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}
+            .panel-subs .subs-audit-item{background:var(--surface)}
+            .panel-subs .subs-diag{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+            .panel-subs .subs-diag-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-bottom:6px}
+            .panel-subs .subs-diag-head .mini-btn{margin-left:auto;min-height:28px;padding:3px 9px;font-size:12px}
+            .panel-subs .subs-diag-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:4px 2px;font-size:12px;line-height:1.45;border-top:1px solid var(--line)}
+            .panel-subs .subs-diag-item:first-of-type{border-top:none}
+            .panel-subs .subs-diag-mark{font-weight:800;width:1.2em}
+            .panel-subs .subs-diag-item.is-ok .subs-diag-mark{color:var(--ok-text)}
+            .panel-subs .subs-diag-item.is-bad .subs-diag-mark{color:var(--danger-text)}
+            .panel-subs .subs-diag-item.is-bad .subs-log-what{color:var(--danger-text)}
+            .panel-subs .subs-log-list{display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto}
+            .panel-subs .subs-log-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:6px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:12px;line-height:1.45}
+            .panel-subs .subs-log-item.is-fail{border-color:var(--danger)}
+            .panel-subs .subs-log-time{color:var(--muted);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;white-space:nowrap}
+            .panel-subs .subs-log-kind{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.3;color:var(--accent-strong);background:var(--accent-soft);white-space:nowrap}
+            .panel-subs .subs-log-kind.is-login{color:var(--ok-text)}
+            .panel-subs .subs-log-what{color:var(--ink);font-weight:600}
+            .panel-subs .subs-log-ip{color:var(--ink-2);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px}
+            .panel-subs .subs-log-ua{flex:1 1 100%;color:var(--faint);font-size:11px;word-break:break-all}
+            .panel-subs .subs-log-empty{margin:0;color:var(--muted);font-size:12px;line-height:1.5;padding:8px 2px}
+            .panel-subs .subs-log-empty.is-err{color:var(--danger-text)}
+            @media (max-width:640px){
+            .panel-subs .subs-row-head{align-items:flex-start}
+            .panel-subs .subs-name{flex:1 1 100%}
+            .panel-subs .subs-new-expires{flex:1 1 100%}
+            .panel-subs .subs-expires{flex:1 1 100%}
+            .panel-subs .subs-token{flex:1 1 100%}
+            .panel-subs .subs-new-token{flex:1 1 100%}
+            }
+            </style>
+            <section class="panel panel-subs" aria-label="多订阅">
+                            <div class="panel-head">
+                                <div class="panel-title">
+                                    <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
+                                    <div>
+                                        <h2>多订阅</h2>
+                                        <p>主订阅与每条附加订阅都可设置失效时间（支持 30 / 180 / 360 天快捷选项）；附加订阅到期或撤销会注销其独立设备，主订阅到期仅停止下发、续期即恢复</p>
+                                    </div>
+                                </div>
+                                <span class="chip is-muted" id="subs-badge"><span class="chip-dot"></span><span id="subs-badge-text">读取中</span></span>
+                            </div>
+                            <div id="subs-body"></div>
+                            <p class="subs-status" id="subs-status" role="status" aria-live="polite"></p>
+                        </section>
+            <!-- MULTI_SUBS_PANEL_END -->
+            <!-- IPV6_PANEL_BEGIN -->
+            <!-- 隧道内 IPv6 开关（scripts/apply-ipv6-page.mjs 注入） -->
+            <style>
+            /* —— 隧道内 IPv6 开关（scripts/apply-ipv6-page.mjs 注入）—— */
+            .panel-ipv6 .ipv6-row{display:flex;align-items:center;gap:14px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+            .panel-ipv6 .ipv6-switch{position:relative;flex:none;width:56px;height:30px;padding:0;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);cursor:pointer;transition:background .18s ease,border-color .18s ease}
+            .panel-ipv6 .ipv6-switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+            .panel-ipv6 .ipv6-switch:disabled{opacity:.55;cursor:default}
+            .panel-ipv6 .ipv6-knob{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--faint);transition:transform .18s ease,background .18s ease}
+            .panel-ipv6 .ipv6-switch[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}
+            .panel-ipv6 .ipv6-switch[aria-checked="true"] .ipv6-knob{transform:translateX(26px);background:var(--on-accent)}
+            .panel-ipv6 .ipv6-copy{min-width:0}
+            .panel-ipv6 .ipv6-copy strong{display:block;font-size:13.5px;color:var(--ink);line-height:1.4}
+            .panel-ipv6 .ipv6-copy span{display:block;margin-top:2px;font-size:12px;color:var(--muted);line-height:1.5}
+            .panel-ipv6 .ipv6-status{margin:10px 0 0;font-size:12.5px;color:var(--muted);min-height:1.2em}
+            .panel-ipv6 .ipv6-status.ok{color:var(--ok-text)}
+            .panel-ipv6 .ipv6-status.err{color:var(--danger-text)}
+            @media (max-width:640px){
+            .panel-ipv6 .ipv6-row{align-items:flex-start}
+            }
+            </style>
+            <section class="panel panel-ipv6" aria-label="隧道内 IPv6">
+                            <div class="panel-head">
+                                <div class="panel-title">
+                                    <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-ipv6"></use></svg></span>
+                                    <div>
+                                        <h2>隧道内 IPv6</h2>
+                                        <p>打开后节点追加 IPv6 地址，mihomo 全局 ipv6 / dns.ipv6 同步打开</p>
+                                    </div>
+                                </div>
+                                <span class="chip is-muted" id="ipv6-badge"><span class="chip-dot"></span><span id="ipv6-badge-text">读取中</span></span>
+                            </div>
+                            <div class="ipv6-row">
+                                <button class="ipv6-switch" id="ipv6-switch" type="button" role="switch" aria-checked="false" aria-label="隧道内 IPv6 开关" disabled>
+                                    <span class="ipv6-knob" aria-hidden="true"></span>
+                                </button>
+                                <div class="ipv6-copy">
+                                    <strong id="ipv6-state-text">正在读取开关…</strong>
+                                    <span>默认关闭（仅 IPv4）；开关立即写入 KV，客户端重新拉取订阅后生效。Shadowrocket 链接格式没有 IPv6 字段，不受影响。</span>
+                                </div>
+                            </div>
+                            <p class="ipv6-status" id="ipv6-status" role="status" aria-live="polite"></p>
+                        </section>
+            <!-- IPV6_PANEL_END -->
+            <!-- CLIENT_DOWNLOAD_BEGIN -->
+            <!-- 客户端下载推荐（scripts/apply-node-options-ui.mjs 注入） -->
+            <style>
+            /* —— 客户端下载推荐（scripts/apply-node-options-ui.mjs 注入）—— */
+            .panel-clients .clients-list{display:flex;flex-direction:column;gap:8px}
+            .panel-clients .clients-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--ink);text-decoration:none;transition:border-color .15s ease,background .15s ease}
+            .panel-clients .clients-row:hover{border-color:var(--line-strong);background:var(--surface)}
+            .panel-clients .clients-row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+            .panel-clients .clients-os{flex:none;width:96px;font-family:var(--font-mono);font-size:11.5px;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+            .panel-clients .clients-copy{min-width:0;flex:1}
+            .panel-clients .clients-copy strong{display:block;font-size:13.5px;color:var(--ink);line-height:1.4}
+            .panel-clients .clients-copy span{display:block;margin-top:2px;font-size:12px;color:var(--muted);line-height:1.5}
+            .panel-clients .clients-go{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:650;color:var(--accent-strong)}
+            .panel-clients .clients-go .icon{width:14px;height:14px}
+            @media (max-width:640px){
+            .panel-clients .clients-row{align-items:flex-start;flex-wrap:wrap}
+            .panel-clients .clients-os{width:auto}
+            }
+            </style>
+            <section class="panel panel-clients" aria-label="客户端下载">
+                <div class="panel-head">
+                    <div class="panel-title">
+                        <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-up-right"></use></svg></span>
+                        <div>
+                            <h2>客户端下载</h2>
+                            <p>每个系统推荐一个支持本订阅（AmneziaWG + MASQUE）的客户端，下载后导入上面的订阅链接</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="clients-list">
+                    <a class="clients-row" href="https://github.com/clash-verge-rev/clash-verge-rev/releases" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">Windows</span>
+                        <span class="clients-copy"><strong>Clash Verge Rev</strong><span>下载 x64-setup.exe；开源 Tauri 客户端，内核 mihomo，占用最小</span></span>
+                        <span class="clients-go">GitHub Releases<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                    <a class="clients-row" href="https://github.com/clash-verge-rev/clash-verge-rev/releases" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">macOS</span>
+                        <span class="clients-copy"><strong>Clash Verge Rev</strong><span>Intel 选 x64.dmg，Apple 芯片选 aarch64.dmg；内核 mihomo</span></span>
+                        <span class="clients-go">GitHub Releases<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                    <a class="clients-row" href="https://github.com/chen08209/FlClash/releases" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">Linux</span>
+                        <span class="clients-copy"><strong>FlClash</strong><span>选 amd64.deb / .rpm 或 AppImage；Flutter 客户端，内核 mihomo</span></span>
+                        <span class="clients-go">GitHub Releases<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                    <a class="clients-row" href="https://github.com/MetaCubeX/ClashMetaForAndroid/releases" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">Android</span>
+                        <span class="clients-copy"><strong>ClashMetaForAndroid</strong><span>下载 arm64-v8a.apk；内核 mihomo，支持 AmneziaWG 与 MASQUE</span></span>
+                        <span class="clients-go">GitHub Releases<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                    <a class="clients-row" href="https://apps.apple.com/app/karing/id6472431552" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">iOS</span>
+                        <span class="clients-copy"><strong>Karing</strong><span>App Store 免费下载（需非中国大陆区 Apple ID）；支持 mihomo 内核配置</span></span>
+                        <span class="clients-go">App Store<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                    <a class="clients-row" href="https://github.com/vernesong/OpenClash/releases" target="_blank" rel="noopener noreferrer">
+                        <span class="clients-os">OpenWrt</span>
+                        <span class="clients-copy"><strong>OpenClash</strong><span>路由器插件（.ipk）；内核 mihomo，全屋设备共用一条订阅</span></span>
+                        <span class="clients-go">GitHub Releases<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+                    </a>
+                </div>
+            </section>
+            <!-- CLIENT_DOWNLOAD_END -->
             <!-- WARP 凭证：初始化入口收在此面板底部 -->
             <section class="panel" aria-label="WARP 凭证">
                 <div class="panel-head">
@@ -351,6 +683,91 @@
                 </div>
             </section>
 
+            <!-- CUSTOM_RULES_PANEL_BEGIN -->
+            <!-- 自定义规则（scripts/apply-rules-page.mjs 注入） -->
+            <style>
+            /* —— 自定义规则面板（scripts/apply-rules-page.mjs 注入）—— */
+            .panel-rules .panel-head{align-items:center;flex-wrap:wrap}
+            .panel-rules .log-actions{flex-wrap:wrap}
+            .panel-rules .log-actions .btn{min-height:36px;padding:0 12px;border-color:var(--line);background:var(--surface);color:var(--ink-2);font-size:12.5px;border-radius:10px}
+            .panel-rules .log-actions .btn:hover:not(:disabled){border-color:var(--line-strong);background:var(--surface-2);color:var(--ink)}
+            .panel-rules .log-actions .btn-primary{border-color:transparent;background:var(--accent);color:var(--on-accent);box-shadow:0 10px 22px -12px var(--accent-glow)}
+            .panel-rules .log-actions .btn-primary:hover:not(:disabled){border-color:transparent;background:var(--accent-strong);color:var(--on-accent)}
+            .panel-rules .rules-dirty{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap;color:var(--warn-text);background:var(--warn-soft)}
+            .panel-rules .rules-dirty[hidden]{display:none}
+            .panel-rules .rules-dirty-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+            .panel-rules .rules-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;margin-bottom:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px}
+            .panel-rules .rules-hint{color:var(--muted);font-size:12.5px;line-height:1.45}
+            .panel-rules .rules-input{font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;padding:7px 10px;min-height:36px;transition:border-color .15s ease,box-shadow .15s ease}
+            .panel-rules .rules-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+            .panel-rules .rules-toolbar select.rules-input{min-width:154px}
+            .panel-rules .rules-filter{flex:1 1 210px;min-width:150px;margin-left:auto}
+            .panel-rules .rules-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 10px}
+            .panel-rules .rules-tabs[hidden]{display:none}
+            .panel-rules .rule-tab{appearance:none;border:1px solid transparent;background:transparent;color:var(--muted);border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:600;line-height:1.3;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background .15s ease,color .15s ease,border-color .15s ease}
+            .panel-rules .rule-tab:hover{color:var(--ink);background:var(--surface-2)}
+            .panel-rules .rule-tab.active{background:var(--ink);border-color:var(--ink);color:var(--surface)}
+            .panel-rules .rules-quick{max-height:352px;overflow:auto;padding:2px 6px 2px 2px;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+            .panel-rules .rules-quick[hidden]{display:none}
+            .panel-rules .rules-quick::-webkit-scrollbar,.panel-rules .rules-list::-webkit-scrollbar{width:8px}
+            .panel-rules .rules-quick::-webkit-scrollbar-thumb,.panel-rules .rules-list::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:999px;border:2px solid var(--surface)}
+            .panel-rules .rules-group-title{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:var(--muted);margin:14px 0 8px;letter-spacing:.02em}
+            .panel-rules .rules-quick > .rules-group-title:first-child{margin-top:0}
+            .panel-rules .rules-chips{display:flex;flex-wrap:wrap;gap:7px}
+            .panel-rules .rule-chip{appearance:none;display:inline-flex;align-items:center;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:5px 11px;font-size:12.5px;line-height:1.35;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
+            .panel-rules .rule-chip:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--accent-softer)}
+            .panel-rules .rule-chip:active{transform:scale(.97)}
+            .panel-rules .rule-chip.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-strong);font-weight:600}
+            .panel-rules .rules-add{margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+            .panel-rules .rules-add > .rules-group-title{margin-top:0}
+            .panel-rules .rules-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+            .panel-rules .rules-value{flex:1 1 200px;min-width:150px}
+            .panel-rules .rules-check{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-2);cursor:pointer;user-select:none}
+            .panel-rules .rules-check input{width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
+            .panel-rules .rules-current{margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:12px}
+            .panel-rules .rules-current > .rules-group-title{margin-top:0}
+            .panel-rules .rules-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;padding-right:2px}
+            .panel-rules .rule-row{display:flex;align-items:center;gap:10px;justify-content:space-between;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:8px 10px 8px 12px;transition:border-color .15s ease}
+            .panel-rules .rule-row:hover{border-color:var(--line-strong)}
+            .panel-rules .rule-text{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12.5px;color:var(--ink);word-break:break-all;flex:1 1 auto}
+            .panel-rules .rule-comment{color:var(--muted)}
+            .panel-rules .rule-del{appearance:none;border:1px solid var(--line-strong);background:transparent;color:var(--danger-text);border-radius:8px;padding:4px 10px;font-size:12px;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease}
+            .panel-rules .rule-del:hover{border-color:var(--danger);background:var(--danger-soft)}
+            .panel-rules .rules-empty{color:var(--muted);font-size:13px;line-height:1.55;margin:6px 0 0;padding:14px;border:1px dashed var(--line-strong);border-radius:10px;text-align:center;background:var(--surface-2)}
+            .panel-rules .rules-expert{margin-top:2px}
+            .panel-rules .rules-expert[hidden]{display:none}
+            .panel-rules .rules-textarea{width:100%;box-sizing:border-box;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:13px;line-height:1.6;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;resize:vertical;min-height:240px;transition:border-color .15s ease,box-shadow .15s ease}
+            .panel-rules .rules-textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+            .panel-rules .rules-status{margin:12px 0 0;font-size:13px;color:var(--muted);min-height:1.2em}
+            .panel-rules .rules-status.ok{color:var(--ok-text)}
+            .panel-rules .rules-status.err{color:var(--danger-text)}
+            .panel-rules .rules-add[hidden],.panel-rules .rules-current[hidden]{display:none}
+            @media (max-width:640px){
+            .panel-rules .rules-filter{margin-left:0;flex-basis:100%}
+            .panel-rules .rules-toolbar select.rules-input{flex:1 1 140px}
+            .panel-rules .rules-quick{max-height:300px}
+            }
+            </style>
+            <section class="panel panel-rules" aria-label="自定义规则">
+                            <div class="panel-head">
+                                <div class="panel-title">
+                                    <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
+                                    <div>
+                                        <h2>自定义规则</h2>
+                                        <p>插入在 cn-ip 直连之后、落地分流之前，自上而下首次命中生效</p>
+                                    </div>
+                                </div>
+                                <div class="log-actions">
+                                    <span class="rules-dirty" id="rules-dirty" hidden><span class="rules-dirty-dot" aria-hidden="true"></span>未保存</span>
+                                    <button class="btn" id="btn-rules-reload" type="button">重新载入</button>
+                                    <button class="btn" id="btn-rules-expert" type="button">专家模式</button>
+                                    <button class="btn btn-primary" id="btn-rules-save" type="button">保存规则</button>
+                                </div>
+                            </div>
+                            <div id="rules-body"></div>
+                            <p class="rules-status" id="rules-status" role="status" aria-live="polite"></p>
+                        </section>
+            <!-- CUSTOM_RULES_PANEL_END -->
             <!-- 运行日志 -->
             <section class="panel panel-logs" aria-label="运行日志">
                 <div class="panel-head">
@@ -389,7 +806,7 @@
                 <span>WARP → mihomo 订阅生成</span>
             </div>
             <div class="foot-links">
-                <a class="foot-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer">
+                <a class="foot-link" href="https://github.com/ybd156/WARP.yaml" target="_blank" rel="noopener noreferrer">
                     <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
                     <span>项目源码</span>
                     <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
@@ -552,5 +969,9 @@
 
 <script src="/admin/qr.js"></script>
 <script src="/admin/app.js"></script>
+<script src="/admin/rules.js"></script>
+<script src="/admin/subs.js"></script>
+<script src="/admin/ipv6.js"></script>
+<script src="/admin/nav.js"></script>
 </body>
 </html>
