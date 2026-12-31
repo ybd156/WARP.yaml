@@ -1,0 +1,233 @@
+name: Sync upstream & keep DNS fix
+
+on:
+  schedule:
+    # 每天 03:17 UTC（北京时间 11:17）检查上游 CMToolbox/WARP.yaml 是否有新提交
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: '上游没更新时也强制从上游重建补丁提交'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Configure git
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/CMToolbox/WARP.yaml.git
+
+      - name: Sync upstream and rebuild patches
+        id: sync
+        run: |
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD && [ "${{ github.event.inputs.rebuild }}" != "true" ]; then
+            echo "up_to_date=true" >> "$GITHUB_OUTPUT"
+            echo "上游无新提交，无需同步"
+            exit 0
+          fi
+
+          # 1) 把我们的基础设施（补丁脚本 + 本工作流）临时挪出来
+          rm -rf /tmp/infra && mkdir -p /tmp/infra
+          cp -r scripts /tmp/infra/scripts
+          mkdir -p /tmp/infra/.github/workflows
+          cp .github/workflows/sync-upstream.yml /tmp/infra/.github/workflows/
+          cp .github/workflows/mirror-vpngate.yml /tmp/infra/.github/workflows/
+          cp .github/workflows/deploy.yml /tmp/infra/.github/workflows/
+          cp README.md /tmp/infra/README.md
+          cp wrangler.toml /tmp/infra/wrangler.toml
+
+          # 2) 整个仓库回到上游最新提交（丢弃旧的 _worker.js 补丁提交，避免 rebase 冲突）
+          git checkout -B main upstream/main
+
+          # 3) 放回基础设施，再按最新模板重新计算补丁（模板改了由脚本自动适配）
+          cp -r /tmp/infra/scripts ./scripts
+          mkdir -p ./.github/workflows
+          cp /tmp/infra/.github/workflows/sync-upstream.yml ./.github/workflows/sync-upstream.yml
+          cp /tmp/infra/.github/workflows/mirror-vpngate.yml ./.github/workflows/mirror-vpngate.yml
+          cp /tmp/infra/.github/workflows/deploy.yml ./.github/workflows/deploy.yml
+          cp /tmp/infra/README.md ./README.md
+          cp /tmp/infra/wrangler.toml ./wrangler.toml
+          node scripts/apply-dns-fix.mjs
+          node scripts/apply-admin-entry.mjs
+          node scripts/apply-vpngate-fix.mjs
+          node scripts/apply-landing-split.mjs
+          node scripts/apply-rules-page.mjs
+          node scripts/apply-direct-rules.mjs
+          node scripts/apply-panel-brand.mjs
+          node scripts/apply-multi-sub.mjs
+          node scripts/apply-subs-page.mjs
+          node scripts/apply-ipv6-toggle.mjs
+          node scripts/apply-ipv6-page.mjs
+          node scripts/apply-sidebar-nav.mjs
+          node scripts/apply-reinit-revoke.mjs
+          node scripts/apply-subtoken-set.mjs
+          node scripts/apply-node-options.mjs
+          node scripts/apply-sub-overrides.mjs
+          node scripts/apply-node-options-ui.mjs
+          node scripts/apply-onboarding.mjs
+          node scripts/apply-sub-stats.mjs
+          node scripts/apply-perf.mjs
+
+          # 4) 把「上游最新 + 重新应用的补丁 + 基础设施」落成一个提交
+          git add -A
+          git commit -m "sync: follow upstream $(git rev-parse --short upstream/main) and auto-reapply DNS fix"
+          echo "synced=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify patches and hidden admin entry
+        run: |
+          node scripts/apply-dns-fix.mjs --check
+          node scripts/apply-admin-entry.mjs --check
+          node scripts/apply-vpngate-fix.mjs --check
+          node scripts/apply-landing-split.mjs --check
+          node scripts/apply-rules-page.mjs --check
+          node scripts/apply-direct-rules.mjs --check
+          node scripts/apply-panel-brand.mjs --check
+          node scripts/apply-multi-sub.mjs --check
+          node scripts/apply-subs-page.mjs --check
+          node scripts/apply-ipv6-toggle.mjs --check
+          node scripts/apply-ipv6-page.mjs --check
+          node scripts/apply-sidebar-nav.mjs --check
+          node scripts/apply-reinit-revoke.mjs --check
+          node scripts/apply-subtoken-set.mjs --check
+          node scripts/apply-node-options.mjs --check
+          node scripts/apply-sub-overrides.mjs --check
+          node scripts/apply-node-options-ui.mjs --check
+          node scripts/apply-onboarding.mjs --check
+          node scripts/apply-sub-stats.mjs --check
+          node scripts/apply-perf.mjs --check
+          node scripts/test-admin-entry.mjs
+          node scripts/test-vpngate-fetch.mjs
+          node scripts/test-landing-split.mjs
+          node scripts/test-rules-page.mjs
+          node scripts/test-direct-rules.mjs
+          node scripts/test-panel-brand.mjs
+          node scripts/test-multi-sub.mjs
+          node scripts/test-main-expiry.mjs
+          node scripts/test-sub-stats-log.mjs
+          node scripts/test-perf.mjs
+          node scripts/test-ipv6-toggle.mjs
+          node scripts/test-sidebar-nav.mjs
+          node scripts/test-reinit-revoke.mjs
+          node scripts/test-subtoken-set.mjs
+          node scripts/test-node-options.mjs
+          node scripts/test-onboarding.mjs
+          node scripts/test-deploy.mjs
+
+      - name: Syntax check _worker.js
+        run: |
+          node --check _worker.js
+          node --check scripts/deploy.mjs
+          node --check scripts/test-deploy.mjs
+          node --check scripts/apply-vpngate-fix.mjs
+          node --check scripts/apply-landing-split.mjs
+          node --check scripts/test-landing-split.mjs
+          node --check scripts/apply-rules-page.mjs
+          node --check scripts/test-rules-page.mjs
+          node --check scripts/apply-direct-rules.mjs
+          node --check scripts/test-direct-rules.mjs
+          node --check scripts/admin-rules.js
+          node --check admin/rules.js
+          node --check scripts/apply-panel-brand.mjs
+          node --check scripts/test-panel-brand.mjs
+          node --check scripts/apply-multi-sub.mjs
+          node --check scripts/apply-sub-stats.mjs
+          node --check scripts/test-sub-stats-log.mjs
+          node --check scripts/apply-perf.mjs
+          node --check scripts/test-perf.mjs
+          node --check scripts/hidden-admin-src.js
+          node --check scripts/apply-subs-page.mjs
+          node --check scripts/test-multi-sub.mjs
+          node --check scripts/test-main-expiry.mjs
+          node --check scripts/admin-subs.js
+          node --check admin/subs.js
+          node --check scripts/apply-ipv6-toggle.mjs
+          node --check scripts/apply-ipv6-page.mjs
+          node --check scripts/test-ipv6-toggle.mjs
+          node --check scripts/admin-ipv6.js
+          node --check admin/ipv6.js
+          node --check scripts/apply-sidebar-nav.mjs
+          node --check scripts/test-sidebar-nav.mjs
+          node --check scripts/admin-nav.js
+          node --check admin/nav.js
+          node --check scripts/apply-reinit-revoke.mjs
+          node --check scripts/test-reinit-revoke.mjs
+          node --check scripts/apply-subtoken-set.mjs
+          node --check scripts/test-subtoken-set.mjs
+          node --check scripts/apply-node-options.mjs
+          node --check scripts/test-node-options.mjs
+          node --check scripts/apply-sub-overrides.mjs
+          node --check scripts/apply-node-options-ui.mjs
+          node --check admin/app.js
+          node --check scripts/apply-onboarding.mjs
+          node --check scripts/onboarding-src.js
+          node --check scripts/test-onboarding.mjs
+
+      - name: Push rebuilt main
+        if: steps.sync.outputs.synced == 'true'
+        run: git push --force-with-lease origin HEAD:main
+
+      # 用 GITHUB_TOKEN 推送不会触发 deploy.yml 的 push 事件，所以同步工作流里自己部署一次
+      - name: Deploy rebuilt worker to Cloudflare
+        id: deploy
+        if: steps.sync.outputs.synced == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID，跳过自动部署"
+            exit 0
+          fi
+          node scripts/deploy.mjs
+
+      - name: Open or update issue on failure
+        if: failure() && steps.deploy.outcome != 'failure'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            try {
+              const label = 'sync-conflict';
+              const title = '上游同步失败：需要检查补丁脚本';
+              const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              const body = [
+                `同步上游（CMToolbox/WARP.yaml）失败：${runUrl}`,
+                '',
+                '可能原因：上游重构了 `_worker.js` 的订阅模板 / 订阅渲染函数 / VPN Gate 拉取段 / 隐藏管理面板，导致 `scripts/apply-dns-fix.mjs`、`scripts/apply-admin-entry.mjs`、`scripts/apply-vpngate-fix.mjs`、`scripts/apply-landing-split.mjs`、`scripts/apply-rules-page.mjs`、`scripts/apply-direct-rules.mjs`、`scripts/apply-panel-brand.mjs`、`scripts/apply-multi-sub.mjs`、`scripts/apply-subs-page.mjs`、`scripts/apply-ipv6-toggle.mjs`、`scripts/apply-ipv6-page.mjs`、`scripts/apply-sidebar-nav.mjs`、`scripts/apply-reinit-revoke.mjs`、`scripts/apply-subtoken-set.mjs` 或 `scripts/apply-node-options.mjs`、`scripts/apply-sub-overrides.mjs` 或 `scripts/apply-node-options-ui.mjs` 或 `scripts/apply-onboarding.mjs` 或 `scripts/apply-perf.mjs` 找不到定位锚点（含 `renderLandingProxies` / `renderLandingAutoGroup` / `renderMihomoConfig` 的 `__LANDING_AUTO_GROUP__` 占位行、9 个 `landing-*` rule-provider、`__CUSTOM_RULES__` 占位行、`cn-ip` 规则行、`rules:` 段的 `lan-ip` / `private` / `cn-domain` 规则行、`fake-ip-filter` 段、`admin/index.html` 的 `</main>` / `btn-import-shadowrocket` 按钮 / `项目源码` 链接 / `WARP 凭证` 面板锚点 / `<main id="main-content">` 锚点与 `admin/app.js` 的 `api(` 定义 / `btnImportShadowrocket` 锚点、`function 生成Shadowrocket订阅(` 与 handleSub 的 shadowrocket 分支、handleSub 里 `const stored = await readSubToken(env);` 两行 token 校验、`GetAmneziaWG` / `masqueNode` 的 `const v6 =` 行与 `renderMihomoConfig` 的 `__NODE_NAMES__` 渲染行）；或推送被分支保护拒绝。',
+                '处理方式：在本地 `git fetch upstream && git show upstream/main:_worker.js` 查看新版模板、订阅渲染函数与 `fetchVpnGateCsv`，更新对应补丁脚本的定位规则后推送；随后本工作流会按上游重建补丁提交。',
+              ].join('\n');
+              const { data: open } = await github.rest.issues.listForRepo({ owner: context.repo.owner, repo: context.repo.repo, state: 'open', labels: label });
+              if (open.length) {
+                await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: open[0].number, body });
+              } else {
+                try {
+                  await github.rest.issues.createLabel({ owner: context.repo.owner, repo: context.repo.repo, name: label, color: 'd93f0b', description: '上游同步冲突' });
+                } catch (e) {}
+                await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body, labels: [label] });
+              }
+            } catch (e) {
+              console.log(`issue 通知失败（忽略，不影响日志里的失败原因）：${e.message}`);
+            }
