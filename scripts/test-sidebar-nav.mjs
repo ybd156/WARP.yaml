@@ -52,6 +52,7 @@ function check(name, cond, extra = '') {
   for (const [name, re] of [
     ['panel-hero', /<section class="panel panel-hero"/],
     ['panel-nodes', /<section class="panel panel-nodes"/],
+    ['chain-panel', /<section class="panel" aria-label="链式管理" id="chain-panel"/],
     ['panel-subs', /<section class="panel panel-subs"/],
     ['panel-ipv6', /<section class="panel panel-ipv6"/],
     ['cred-list', /class="cred-list"/],
@@ -62,6 +63,7 @@ function check(name, cond, extra = '') {
     check(`S15 index.html 含 ${name} 面板锚点`, re.test(html));
   }
   check('S16 nav.js 源码含分组映射与记忆键', navSrc.includes('warp.nav.tab') && navSrc.includes('data-nav-group') && navSrc.includes('panel-ipv6'));
+  check('S17 nav.js 将链式管理归入节点下发并保留版本门控', navSrc.includes('panel.id === "chain-panel"') && navSrc.includes('data-nav-gated') && navSrc.includes('data-nav-ready'));
 }
 
 /* ============================ B) 行为检查（vm） ============================ */
@@ -130,6 +132,7 @@ function check(name, cond, extra = '') {
   }
   const pHero = mkPanel('panel-hero');
   const pNodes = mkPanel('panel-nodes');
+  const pChain = mkPanel('', (p) => { p.id = 'chain-panel'; p.hidden = true; });
   const pSubs = mkPanel('panel-subs');
   const pIpv6 = mkPanel('panel-ipv6');
   const pCreds = mkPanel('panel', (p) => { const c = new El('div'); c.className = 'cred-list'; p.appendChild(c); });
@@ -137,6 +140,18 @@ function check(name, cond, extra = '') {
   const pLogs = mkPanel('panel-logs');
   const pClients = mkPanel('panel-clients');
   const pOther = mkPanel('panel-other'); // 未分组，应保持可见
+
+  const observers = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.targets = []; observers.push(this); }
+    observe(el) { this.targets.push(el); }
+    disconnect() { this.targets = []; }
+  }
+  function fireMutation(el) {
+    for (const o of observers) {
+      if (o.targets.includes(el)) o.cb([{ type: 'attributes', attributeName: 'hidden', target: el }]);
+    }
+  }
 
   const store = new Map();
   const scrolled = [];
@@ -152,6 +167,7 @@ function check(name, cond, extra = '') {
   };
   const win = {
     document,
+    MutationObserver: FakeMutationObserver,
     localStorage: {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => { store.set(k, String(v)); },
@@ -167,9 +183,9 @@ function check(name, cond, extra = '') {
 
   check('B1 初始化默认激活首个标签 hero', tabs[0].classList.contains('is-active') && tabs[0].getAttribute('aria-selected') === 'true' && tabs[0].tabIndex === 0);
   check('B2 初始化时其余标签未激活', tabs.slice(1).every((t) => !t.classList.contains('is-active') && t.getAttribute('aria-selected') === 'false' && t.tabIndex === -1));
-  check('B3 初始化只显示 hero 面板', pHero.hidden === false && pNodes.hidden === true && pSubs.hidden === true && pIpv6.hidden === true && pCreds.hidden === true && pRules.hidden === true && pLogs.hidden === true && pClients.hidden === true);
+  check('B3 初始化只显示 hero 面板', pHero.hidden === false && pNodes.hidden === true && pChain.hidden === true && pSubs.hidden === true && pIpv6.hidden === true && pCreds.hidden === true && pRules.hidden === true && pLogs.hidden === true && pClients.hidden === true);
   check('B4 未分组面板保持可见', pOther.hidden === false);
-  check('B5 面板被标记 data-nav-group', pHero.getAttribute('data-nav-group') === 'hero' && pNodes.getAttribute('data-nav-group') === 'nodes' && pCreds.getAttribute('data-nav-group') === 'creds' && pIpv6.getAttribute('data-nav-group') === 'ipv6' && pClients.getAttribute('data-nav-group') === 'clients');
+  check('B5 面板被标记 data-nav-group', pHero.getAttribute('data-nav-group') === 'hero' && pNodes.getAttribute('data-nav-group') === 'nodes' && pChain.getAttribute('data-nav-group') === 'nodes' && pCreds.getAttribute('data-nav-group') === 'creds' && pIpv6.getAttribute('data-nav-group') === 'ipv6' && pClients.getAttribute('data-nav-group') === 'clients');
   check('B6 面板补齐 id', pHero.id === 'nav-panel-hero' && pCreds.id === 'nav-panel-creds');
   check('B7 初始化写入 localStorage', store.get('warp.nav.tab') === 'hero', String(store.get('warp.nav.tab')));
 
@@ -209,7 +225,17 @@ function check(name, cond, extra = '') {
 
   // 点击「节点下发」与「客户端下载」标签
   tabs[1].dispatch('click');
-  check('B22 点击 nodes 标签只显示节点下发面板', pNodes.hidden === false && pHero.hidden === true && pClients.hidden === true && tabs[1].classList.contains('is-active'));
+  check('B22 点击 nodes 标签只显示节点下发面板', pNodes.hidden === false && pChain.hidden === true && pHero.hidden === true && pClients.hidden === true && tabs[1].classList.contains('is-active'));
+
+  // 链式管理面板：版本未达标时即使选中「节点下发」也保持 hidden；app.js 启用后只在该分类显示
+  check('B24 版本未达标时链式面板保持隐藏', pChain.hidden === true && pChain.getAttribute('data-nav-gated') === '1');
+  pChain.hidden = false; // 模拟 app.js enableChainPanel() 移除 hidden
+  fireMutation(pChain);
+  check('B25 链式面板启用后出现在节点下发分类', pChain.hidden === false && pNodes.hidden === false && pHero.hidden === true && pChain.getAttribute('data-nav-ready') === '1');
+  tabs[0].dispatch('click');
+  check('B26 切回订阅分发后链式面板隐藏', pHero.hidden === false && pChain.hidden === true && pNodes.hidden === true);
+  tabs[1].dispatch('click');
+  check('B27 再切回节点下发后链式面板恢复显示', pChain.hidden === false && pNodes.hidden === false && pHero.hidden === true);
   tabs[7].dispatch('click');
   check('B23 点击 clients 标签只显示客户端下载面板', pClients.hidden === false && pNodes.hidden === true && pLogs.hidden === true && tabs[7].classList.contains('is-active'));
 
